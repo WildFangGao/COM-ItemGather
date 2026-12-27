@@ -12,7 +12,7 @@ const catalogTrashKinds = ['tools','other-items','companies','recipes','recipe-g
 type CatalogTrashKind = typeof catalogTrashKinds[number]
 const trashNames: Record<CatalogTrashKind,string> = { tools:'道具', 'other-items':'其他物品', companies:'公司', recipes:'配方', 'recipe-groups':'合成产物' }
 const trash = ref<{ ideas: Idea[]; products: Product[]; tools: Product[]; other_items: Product[]; companies: Company[]; recipes: Recipe[]; recipe_groups: RecipeGroup[] }>({ ideas: [], products: [], tools: [], other_items: [], companies: [], recipes: [], recipe_groups: [] }); const status = ref<SystemStatus>(); const error = ref(''); const busy = ref(false); const inviteURL = ref(''); const resetURL = ref(''); const backupPath = ref('')
-const tabs = [['profile','个人资料'],['devices','登录设备'],['mcp','MCP 只读接入'],['options','选项管理'],['readme-authors','提交作者'],['admin','账号与邀请'],['trash','回收站'],['data','数据与系统']]
+const tabs = [['profile','个人资料'],['devices','登录设备'],['mcp','MCP 接入'],['options','选项管理'],['readme-authors','提交作者'],['admin','账号与邀请'],['trash','回收站'],['data','数据与系统']]
 async function run(action: () => Promise<void>) { error.value = ''; busy.value = true; try { await action() } catch (e) { error.value = (e as Error).message } finally { busy.value = false } }
 async function loadDevices() { sessions.value = (await api<{ items: Session[] }>('/sessions')).items }
 async function loadAdmin() { const [userResult,inviteResult] = await Promise.all([api<{ items: User[] }>('/admin/users'),api<{ items: any[] }>('/admin/invitations')]); users.value = userResult.items; invitations.value = inviteResult.items }

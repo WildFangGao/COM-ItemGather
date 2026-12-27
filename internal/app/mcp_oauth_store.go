@@ -17,7 +17,31 @@ import (
 	"github.com/go-oauth2/oauth2/v4/server"
 )
 
-const mcpReadScope = "creative-library:read"
+const (
+	mcpReadScope             = "creative-library:read"
+	mcpWriteScope            = "creative-library:write"
+	mcpEditScope             = mcpReadScope + " " + mcpWriteScope
+	mcpScopeKey   contextKey = "mcp_scope"
+)
+
+// Both write tools return public catalog data. Write-only grants are invalid.
+func normalizeMCPScope(raw string) (string, bool) {
+	switch strings.Join(strings.Fields(raw), " ") {
+	case "", mcpReadScope:
+		return mcpReadScope, true
+	case mcpEditScope, mcpWriteScope + " " + mcpReadScope:
+		return mcpEditScope, true
+	}
+	return "", false
+}
+
+func mcpScope(ctx context.Context) string {
+	if ctx.Value(mcpScopeKey) == mcpEditScope {
+		return mcpEditScope
+	}
+	return mcpReadScope
+}
+
 const mcpAccessTTL = 15 * time.Minute
 const mcpGrantTTL = 30 * 24 * time.Hour
 const oauthDBKey contextKey = "mcp_oauth_db"
@@ -65,10 +89,10 @@ func (s mcpTokenStore) get(ctx context.Context, column, unused, value string) (o
 	if value == "" || len(value) > 512 {
 		return nil, nil
 	}
-	var data, resource string
-	err := s.app.oauthDB(ctx).QueryRowContext(ctx, `SELECT t.data,g.resource FROM mcp_oauth_tokens t
+	var data, resource, scope string
+	err := s.app.oauthDB(ctx).QueryRowContext(ctx, `SELECT t.data,g.resource,g.scope FROM mcp_oauth_tokens t
 		JOIN mcp_oauth_grants g ON g.id=t.grant_id JOIN users u ON u.id=g.user_id
-		WHERE t.`+column+`=? AND t.`+unused+` IS NULL AND g.revoked_at IS NULL AND g.expires_at>? AND u.status='active'`, tokenHash(value), now()).Scan(&data, &resource)
+		WHERE t.`+column+`=? AND t.`+unused+` IS NULL AND g.revoked_at IS NULL AND g.expires_at>? AND u.status='active'`, tokenHash(value), now()).Scan(&data, &resource, &scope)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -81,6 +105,9 @@ func (s mcpTokenStore) get(ctx context.Context, column, unused, value string) (o
 	var item models.Token
 	if err := json.Unmarshal([]byte(data), &item); err != nil {
 		return nil, err
+	}
+	if item.GetScope() != scope {
+		return nil, nil
 	}
 	// Restore only the credential supplied by this caller. Old access tokens
 	// retain their original 15-minute lifetime when a refresh rotates.
@@ -167,7 +194,7 @@ func (a *App) newOAuthServer() *server.Server {
 		AllowedCodeChallengeMethods: []oauth2.CodeChallengeMethod{oauth2.CodeChallengeS256}, ForcePKCE: true}, m)
 	s.ClientInfoHandler = server.ClientFormHandler
 	s.RefreshingScopeHandler = func(request *oauth2.TokenGenerateRequest, previous string) (bool, error) {
-		return request.Scope == mcpReadScope && previous == mcpReadScope, nil
+		return request.Scope == previous, nil
 	}
 	return s
 }

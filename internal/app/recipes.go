@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"com-itemgather/internal/security"
@@ -231,45 +232,49 @@ func (a *App) saveRecipe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if body.OutputQuantity < 1 || body.OutputQuantity > 1000000000 {
-		writeError(w, fail(422, "validation", "产出数量必须是正整数"))
+	updating := r.Method == http.MethodPatch
+	item, err := a.persistRecipe(r.Context(), r.PathValue("id"), r.PathValue("group"), currentUser(r).ID, body, updating, strings.Contains(r.URL.Path, "/revisions/"))
+	if err != nil {
+		writeError(w, err)
 		return
+	}
+	code := http.StatusCreated
+	if updating {
+		code = http.StatusOK
+	}
+	writeJSON(w, code, item)
+}
+
+func (a *App) persistRecipe(ctx context.Context, id, groupID, user string, body recipeFields, updating, restore bool) (Recipe, error) {
+	if body.OutputQuantity < 1 || body.OutputQuantity > 1000000000 {
+		return Recipe{}, fail(422, "validation", "产出数量必须是正整数")
 	}
 	if body.Verification == "" {
 		body.Verification = "untested"
 	}
 	if body.Verification != "untested" && body.Verification != "verified" && body.Verification != "invalid" {
-		writeError(w, fail(422, "validation", "验证状态无效"))
-		return
+		return Recipe{}, fail(422, "validation", "验证状态无效")
 	}
 	if len(body.Notes) > 100000 {
-		writeError(w, fail(422, "validation", "配方备注过长"))
-		return
+		return Recipe{}, fail(422, "validation", "配方备注过长")
 	}
-	tx, err := a.db.BeginTx(r.Context(), nil)
+	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
-		writeError(w, err)
-		return
+		return Recipe{}, err
 	}
 	defer tx.Rollback()
-	id := r.PathValue("id")
-	groupID := r.PathValue("group")
 	stamp := now()
-	user := currentUser(r).ID
 	item := Recipe{ID: id, GroupID: groupID, Version: 1, CreatedBy: user, CreatedAt: stamp, UpdatedAt: stamp}
 	var before any
 	existingIDs := map[string]bool{}
 	action := "create"
-	code := 201
-	if r.Method == "PATCH" {
-		previous, e := loadRecipe(r.Context(), tx, id, false)
+	if updating {
+		previous, e := loadRecipe(ctx, tx, id, false)
 		if e != nil {
-			writeError(w, e)
-			return
+			return Recipe{}, e
 		}
 		if previous.Version != body.Version {
-			writeError(w, &APIError{Status: 409, Code: "version_conflict", Message: "这套配方已被其他人修改", Details: map[string]any{"current": previous, "submitted": body}})
-			return
+			return Recipe{}, &APIError{Status: 409, Code: "version_conflict", Message: "这套配方已被其他人修改", Details: map[string]any{"current": previous, "submitted": body}}
 		}
 		before = recipeSnapshot(previous)
 		item = previous
@@ -277,24 +282,21 @@ func (a *App) saveRecipe(w http.ResponseWriter, r *http.Request) {
 		item.UpdatedAt = stamp
 		groupID = item.GroupID
 		action = "update"
-		code = 200
 		for _, i := range previous.Ingredients {
 			existingIDs[i.ProductID] = true
 		}
 	} else {
 		item.ID = security.ID()
 	}
-	if _, err = loadRecipeGroup(r.Context(), tx, groupID, false); err != nil {
-		writeError(w, err)
-		return
+	if _, err = loadRecipeGroup(ctx, tx, groupID, false); err != nil {
+		return Recipe{}, err
 	}
-	if strings.Contains(r.URL.Path, "/revisions/") {
+	if restore {
 		action = "restore_revision"
 	}
-	statusID, legacyStatus, statusLabel, err := resolveProductStatus(r.Context(), tx, body.DevelopmentStatus)
+	statusID, legacyStatus, statusLabel, err := resolveProductStatus(ctx, tx, body.DevelopmentStatus)
 	if err != nil {
-		writeError(w, err)
-		return
+		return Recipe{}, err
 	}
 	item.Name = clean(body.Name, 160)
 	item.OutputQuantity = body.OutputQuantity
@@ -308,47 +310,45 @@ func (a *App) saveRecipe(w http.ResponseWriter, r *http.Request) {
 		i.Category = clean(i.Category, 100)
 		i.Item = nil
 		if (i.ProductID == "") == (i.Category == "") || i.Quantity < 1 || i.Quantity > 1000000000 {
-			writeError(w, fail(422, "validation", "每行请选择一种材料，并填写正整数数量"))
-			return
+			return Recipe{}, fail(422, "validation", "每行请选择一种材料，并填写正整数数量")
 		}
 		if i.ProductID != "" {
-			if _, e := loadProduct(r.Context(), tx, i.ProductID, existingIDs[i.ProductID], false); e != nil {
-				writeError(w, e)
-				return
+			if _, e := loadProduct(ctx, tx, i.ProductID, existingIDs[i.ProductID], false); e != nil {
+				return Recipe{}, e
 			}
 		}
 		if i.Category != "" {
-			i.Category, err = ensureProductCategory(r.Context(), tx, i.Category)
+			i.Category, err = ensureProductCategory(ctx, tx, i.Category)
 			if err != nil {
-				writeError(w, err)
-				return
+				return Recipe{}, err
 			}
 		}
 		key := i.ProductID + "|" + i.Category
 		if at, ok := seen[key]; ok {
 			item.Ingredients[at].Quantity += i.Quantity
 			if item.Ingredients[at].Quantity > 1000000000 {
-				writeError(w, fail(422, "validation", "材料数量过大"))
-				return
+				return Recipe{}, fail(422, "validation", "材料数量过大")
 			}
 		} else {
 			seen[key] = len(item.Ingredients)
 			item.Ingredients = append(item.Ingredients, i)
 		}
 	}
-	if r.Method == "PATCH" {
-		_, err = tx.ExecContext(r.Context(), "UPDATE recipes SET name=?,output_quantity=?,notes=?,verification=?,development_status=?,status_option_id=?,version=?,updated_at=? WHERE id=? AND version=?", item.Name, item.OutputQuantity, item.Notes, item.Verification, legacyStatus, statusID, item.Version, stamp, item.ID, body.Version)
+	if updating {
+		_, err = tx.ExecContext(ctx, "UPDATE recipes SET name=?,output_quantity=?,notes=?,verification=?,development_status=?,status_option_id=?,version=?,updated_at=? WHERE id=? AND version=?", item.Name, item.OutputQuantity, item.Notes, item.Verification, legacyStatus, statusID, item.Version, stamp, item.ID, body.Version)
 	} else {
-		_, err = tx.ExecContext(r.Context(), "INSERT INTO recipes(id,group_id,name,output_quantity,notes,verification,development_status,status_option_id,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", item.ID, groupID, item.Name, item.OutputQuantity, item.Notes, item.Verification, legacyStatus, statusID, user, stamp, stamp)
+		_, err = tx.ExecContext(ctx, "INSERT INTO recipes(id,group_id,name,output_quantity,notes,verification,development_status,status_option_id,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", item.ID, groupID, item.Name, item.OutputQuantity, item.Notes, item.Verification, legacyStatus, statusID, user, stamp, stamp)
+	}
+	// A metadata-only edit must preserve the ingredient rows and their IDs.
+	previous, existed := before.(recipeFields)
+	if err == nil && (!existed || !slices.Equal(previous.Ingredients, item.Ingredients)) {
+		err = replaceRecipeIngredients(ctx, tx, item.ID, item.Ingredients)
 	}
 	if err == nil {
-		err = replaceRecipeIngredients(r.Context(), tx, item.ID, item.Ingredients)
+		_, err = tx.ExecContext(ctx, "UPDATE recipe_groups SET updated_at=? WHERE id=?", stamp, groupID)
 	}
 	if err == nil {
-		_, err = tx.ExecContext(r.Context(), "UPDATE recipe_groups SET updated_at=? WHERE id=?", stamp, groupID)
-	}
-	if err == nil {
-		err = addRevision(r.Context(), tx, "recipe", item.ID, item.Version, &user, action, before, recipeSnapshot(item))
+		err = addRevision(ctx, tx, "recipe", item.ID, item.Version, &user, action, before, recipeSnapshot(item))
 	}
 	if err == nil {
 		err = a.publish(tx, "recipe."+action, "recipe", item.ID)
@@ -357,16 +357,14 @@ func (a *App) saveRecipe(w http.ResponseWriter, r *http.Request) {
 		err = tx.Commit()
 	}
 	if err != nil {
-		writeError(w, err)
-		return
+		return Recipe{}, err
 	}
 	a.afterCommit()
-	item, err = loadRecipe(r.Context(), a.db, item.ID, false)
+	item, err = loadRecipe(ctx, a.db, item.ID, false)
 	if err != nil {
-		writeError(w, err)
-		return
+		return Recipe{}, err
 	}
-	writeJSON(w, code, item)
+	return item, nil
 }
 func catalogTable(kind string) string {
 	switch kind {

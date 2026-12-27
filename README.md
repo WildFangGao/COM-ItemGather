@@ -63,7 +63,7 @@ npm run dev
 - 灵感：首次原文与当前正文分离；保留标题、摘要、备注、灵感类型和商品方向，卡片只展示后两类小标签。名称候选、普通标签和灵感动态属性已移除，升级时清理对应数据及历史快照。收藏按用户隔离。
 - 公司：中英文名、别名、背景设定与单张 Logo（不超过 3 MiB）；支持就地创建、按中英文及别名搜索、查看旗下物品和合并重复公司。现有商品里的公司文本在迁移中自动转为公司记录，保留关联。
 - 物品：一级导航统一提供“物品”入口，进入默认显示“商品”，可切换“道具”和“其他物品”；现有商品与道具链接保持可用。
-- 其他物品：用于记录超市非自带、可以拿出的物品；支持中英文名、描述、动态属性、制作状态和图片，没有所属公司。分类独立于商品分类，在“设置 → 选项管理 → 其他物品分类”中维护，同名分类的新增、排序、删除与替换互不影响。支持灵感关联、合成材料与产物、修改历史、全局搜索、回收站、JSON 导出和只读 MCP。
+- 其他物品：用于记录超市非自带、可以拿出的物品；支持中英文名、描述、动态属性、制作状态和图片，没有所属公司。分类独立于商品分类，在“设置 → 选项管理 → 其他物品分类”中维护，同名分类的新增、排序、删除与替换互不影响。支持灵感关联、合成材料与产物、修改历史、全局搜索、回收站、JSON 导出和 MCP。
 - 商品：中英文名、所属公司选择、制作状态、动态属性和图片。分类与制作状态使用紧凑的搜索选择菜单，状态显示自定义色点；管理链接在新标签页打开设置，保留当前表单草稿。所属公司支持原位搜索、快速新建和完整资料创建。
 - 商品口味／样式：一个商品下面可以添加多个并列的口味／样式子项。例如“白鲸 袋装奶”下面有“玫瑰荔枝味、草莓味、巧克力味”；商品本身不代表其中任何一个口味。商品名称、公司、分类、描述、商品状态和通用图片在商品设定中维护，口味名称、差异说明、各自状态、动态属性和图片在同一“商品口味／样式”列表中独立添加、编辑、删除。没有口味时列表为空，不生成默认款。商品库和导图只展示父商品，搜索覆盖下属口味；配方选择按商品及其口味的层级展示，可以继续精确引用原口味 ID。旧口味页面链接自动打开所属商品。迁移保留原物品 ID、全部旧字段、附件、历史、配方和灵感引用；旧版所有命名口味迁为同级子项，必要时新增独立父商品，未使用变体的旧商品保留原 ID，同名商品不自动合并。删除商品会同时将其口味移入回收站，恢复时仅恢复随商品一起删除的口味；先前单独删除的口味保持删除。永久删除前检查商品及所有口味的配方引用。
 - 选项管理：从“设置 → 选项管理”统一新增、删除制作状态、商品分类与其他物品分类，通过拖动、上下移动按钮或方向键调整团队共享顺序。状态支持预设及自定义颜色，同步用于商品、道具、配方、筛选器及选择菜单；调整显示顺序不改变已有记录，初始状态仍优先使用“构思中”。排序和颜色更新检测多人并发变更，防止旧页面覆盖新设置。
@@ -100,7 +100,7 @@ npm run dev
 ```
 
 - `/api/auth/*`：登录、退出、当前用户、邀请注册、资料、密码修改和重置。
-- `/api/mcp`：标准 Streamable HTTP MCP，提供四个只读工具；OAuth Bearer 令牌不能用于网页业务 API。
+- `/api/mcp`：标准 Streamable HTTP MCP，提供四个读取工具，编辑连接另有两个写入工具；OAuth Bearer 令牌不能用于网页业务 API。
 - `/.well-known/oauth-protected-resource/api/mcp`、`/.well-known/oauth-protected-resource`、`/.well-known/oauth-authorization-server`：公开的资源与授权服务器发现元数据。
 - `/api/mcp/oauth/*`：OAuth 授权、令牌交换/刷新、客户端注册和凭据撤销；仅支持授权码 + S256 PKCE 与刷新令牌。
 - `/api/mcp/connections`：登录用户查看自己的授权连接；`DELETE /api/mcp/connections/:id` 立即撤销连接及其全部访问/刷新凭据。
@@ -147,7 +147,7 @@ README_GITHUB_PRIVATE_KEY_FILE=/etc/com-itemgather/github-app.pem
 
 完成配置并重新部署/启动服务后，首次进入“读我”会读取远端 README。配置不完整时其他功能照常运行，读我仍可编辑和保存个人草稿。切换目标仓库或分支后使用独立草稿，不会把旧仓库的草稿自动提交到新位置。
 
-App 私钥仅由后端读取；安装令牌只缓存在后端内存中，到期前自动重新获取。App 的 `Contents` 权限覆盖仓库内容，但网页 API 固定操作配置仓库、配置分支和根目录 `README.md`，不接受客户端指定任意仓库或文件。正文须为不超过 1 MiB 的 UTF-8 文本。README 的正文、个人作者资料和草稿均不会加入现有只读 MCP 工具。
+App 私钥仅由后端读取；安装令牌只缓存在后端内存中，到期前自动重新获取。App 的 `Contents` 权限覆盖仓库内容，但网页 API 固定操作配置仓库、配置分支和根目录 `README.md`，不接受客户端指定任意仓库或文件。正文须为不超过 1 MiB 的 UTF-8 文本。README 的正文、个人作者资料和草稿均不会加入MCP 工具。
 
 相关接口均要求网页登录；写入沿用 Session、CSRF 和账号切换保护：`GET/PUT /api/readme`、`GET /api/readme/remote`、`GET/POST /api/readme/authors`、`PATCH/DELETE /api/readme/authors/:id`、`PUT /api/readme/author`（保存当前账号的作者选择）、`POST /api/readme/refresh`、`POST /api/readme/rebase`、`POST /api/readme/push`（明确传入作者 ID 和资料版本）。成功推送保留 commit 链接与实际网站操作人的审计记录。
 
@@ -161,11 +161,11 @@ App 私钥仅由后端读取；安装令牌只缓存在后端内存中，到期�
 
 Issue 和评论显示的 GitHub 作者是机器人，不能使用 README 的作者下拉框指定个人 GitHub 身份。网站在发布正文末尾追加实际登录用户的昵称，并在审计日志记录用户 ID；原文其余部分保持原样。GitHub 的作者身份归属遵循 [App 安装认证规则](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation)。
 
-接口均要求网页登录，写入沿用 CSRF 与账号切换保护：`GET/POST /api/issues`、`GET/PATCH /api/issues/:number`、`GET/POST /api/issues/:number/comments`。客户端不能指定仓库、分支、任意 GitHub API 路径或伪造操作人；不将私有仓库问题加入公开页面或只读 MCP。发布不做自动重试；若网络中断导致结果不明确，应先刷新或在 GitHub 核对，避免重复发布。
+接口均要求网页登录，写入沿用 CSRF 与账号切换保护：`GET/POST /api/issues`、`GET/PATCH /api/issues/:number`、`GET/POST /api/issues/:number/comments`。客户端不能指定仓库、分支、任意 GitHub API 路径或伪造操作人；不将私有仓库问题加入公开页面或 MCP。发布不做自动重试；若网络中断导致结果不明确，应先刷新或在 GitHub 核对，避免重复发布。
 
-## AI 只读 MCP 接入
+## AI MCP 接入
 
-在“设置 → MCP 只读接入”复制服务器地址。ChatGPT 网页端添加自定义 MCP 服务器时选择 **OAuth**；本地客户端选择 **Streamable HTTP + OAuth**。两端共用 `https://你的域名/api/mcp`，首次连接会跳转本站登录，再由用户确认允许或拒绝只读访问。
+在“设置 → MCP 接入”复制服务器地址。ChatGPT 网页端添加自定义 MCP 服务器时选择 **OAuth**；本地客户端选择 **Streamable HTTP + OAuth**。两端共用 `https://你的域名/api/mcp`，首次连接会跳转本站登录，授权页默认只读。需要编辑时勾选**同时允许编辑和上传图片**，点击**允许读取和编辑**。旧连接保持只读。要获得新增工具，重新进行 OAuth 授权并刷新客户端工具列表。
 
 Codex 配置示例（将地址替换为本站地址）：
 
@@ -184,26 +184,41 @@ url = "https://ideas.example.com/api/mcp"
 | `search` | `query` 必填；按中文字串、名称、别名、内容和属性搜索。 |
 | `list_records` | 无需关键词，分页浏览记录；`related_to` 可读取某条记录的全部关联。 |
 | `fetch` | `id` 必填，格式为 `kind:id`；读取完整业务内容和最多 50 条关联摘要。 |
+| `update_record` | 编辑授权。先 `fetch`，提交 `id`、`version`（来自 `record.version`）及非空 `changes` 对象。只填写要修改的字段。 |
+| `upload_image` | 编辑授权。提交 `id`、不含路径的 `filename` 与标准 Base64 字符串 `image_base64`。不要传 URL、文件路径或 data URI 前缀。 |
+
+两个写工具均返回和 `fetch` 相同的最新详情。只有现存且未删除的记录可以修改。没有删除、移入回收站、恢复、合并、新建记录或替换已有图片的工具。冲突时重新读取，核对差异后再提交。保存字段沿用网页的修订历史和授权账号归属。图片沿用附件存储和上传人记录。
+
+- 商品、道具和其他物品可编辑 `chinese_name`、`english_name`、`description`、`category`、`development_status`、`attributes`。商品和道具还支持 `company_id`，道具另有 `use_category`。父商品改名、修改公司、分类或描述会同步到口味。
+- 口味仅可编辑 `variant_name`、`variant_description`、`development_status` 和 `attributes`。灵感支持 `display_title`、`content`、`summary`、`notes`、`idea_types`、`product_directions`。数组为全量替换，保留项也要提交。
+- 公司支持中英文名、`aliases` 和 `description`。配方支持 `name`、`notes`、`output_quantity`、`verification` 和 `development_status`，不能改材料或产物。
+- 可向灵感、商品、口味、道具和其他物品追加 JPEG、PNG 或 WebP。公司仅可补空缺的 Logo，配方不支持图片。相同账号向同一记录重复提交相同图片会复用附件。解码后遵守网站的单图大小、尺寸、数量和存储限制。反向代理需要容纳 Base64 编码后约为原图 4/3 的请求体。
+
+修改商品标题与描述的参数示例（请用真实 ID 和版本号调用 `update_record`）。
+
+```json
+{"id":"product:示例ID","version":3,"changes":{"chinese_name":"快乐土豆 袋装薯片","description":"袋装，多种口味。"}}
+```
 
 `search`/`list_records` 均支持 `kinds`（`idea/company/product/tool/other/recipe`）、`category`、`status`、`company_id`、`related_to`、`limit` 和 `cursor`。默认每页 20 条，最多 50 条；使用返回的 `next_cursor` 和相同查询条件继续翻页。`fetch` 返回的关联也带分页游标，可以传给带相同 `related_to` 的 `list_records`。搜索先返回摘要，再通过 `fetch` 读取所需记录，来源链接指向站内详情页。
 
 MCP 只返回当前团队共享、未删除记录的业务字段。附件仅提供名称、类型、大小和时间等元信息。个人收藏、账号标识、AI 任务状态、回收站、附件原图、系统配置和备份不在授权范围内。已删除材料和产物仅保留配方引用 ID 与数量，搜索和关联不会暴露其名称或正文；已删除配方页面下的配方也会排除。
 
-服务采用官方 Go MCP SDK v1.8.0，使用无状态 Streamable HTTP，支持 `2026-07-28` 的 `server/discover` 以及旧版 `initialize` 流程。工具有 JSON Schema 参数校验和 `readOnlyHint` 标记；实现仅注册固定业务查询，不接受 SQL、任意 URL 或写入操作。
+服务采用官方 Go MCP SDK v1.8.0，使用无状态 Streamable HTTP，支持 `2026-07-28` 的 `server/discover` 以及旧版 `initialize` 流程。工具使用 JSON Schema 校验参数，并按权限分开注册。MCP 不接受 SQL、任意 URL 或通用 HTTP 请求。
 
 ### 授权与部署
 
-- 唯一授权范围为 `creative-library:read`。OAuth 复用网站账号与明确授权页，支持 CIMD 公共客户端，兼容 DCR；仅允许授权码 + S256 PKCE，回调地址精确匹配，字面量回环 IP 回调允许动态端口。
+- 只读范围为 `creative-library:read`。客户端需要编辑时同时申请 `creative-library:read creative-library:write` 或省略范围，由用户主动勾选。只申请读取权限的客户端不能获得写权限。刷新凭据不会提升权限。OAuth 复用网站账号与明确授权页，支持 CIMD 公共客户端，兼容 DCR；仅允许授权码 + S256 PKCE，回调地址精确匹配，字面量回环 IP 回调允许动态端口。
 - ChatGPT Web 和 Codex 的稳定公开客户端已按 OpenAI 支持的预注册方式配置：分别为 `https://chatgpt.com/oauth/client.json` 与 `https://chatgpt.com/oauth/codex/client.json`。只接受已登记的准确回调，授权与令牌交换无需服务器访问 ChatGPT 下载资料，适用于出站连接超时或受限的部署。其余客户端仍按 CIMD/DCR 验证；未预注册的资料 URL 无法获取时会拒绝授权。参见 [OpenAI OAuth 接入文档](https://developers.openai.com/plugins/build/auth)。
 - 访问令牌有效 15 分钟；刷新令牌轮换，授权最长有效 30 天。轮换前的访问令牌保留原有效期；旧刷新令牌被重复使用会撤销整组授权。用户可在设置中随时撤销，每次调用也会校验账号启用状态和授权有效期。
 - 数据库仅保存凭据哈希。授权码交换和刷新在事务内完成，一次性授权请求受网页 Session 与 CSRF 保护。CIMD 获取只允许 HTTPS 公网地址，并限制响应大小、超时和重定向。
 - `APP_PUBLIC_URL` 必须设置为客户端能访问的准确 HTTPS 站点根地址。按更新后的 Nginx 示例转发 `/api/mcp` 和三个 `/.well-known/` 路径，避免授权发现请求落到 SPA 页面或隐藏文件拦截规则。
-- MCP 会严格校验请求 Host 与 `APP_PUBLIC_URL` 的主机和端口一致，因此支持 Nginx 向回环监听转发公网 Host；SDK 自带的回环 Host 限制由这层明确校验代替。允许本站与 `https://chatgpt.com` 的 Origin，其他 Origin 拒绝；每次请求仍需有效的只读 OAuth 令牌。
+- MCP 会严格校验请求 Host 与 `APP_PUBLIC_URL` 的主机和端口一致，因此支持 Nginx 向回环监听转发公网 Host；SDK 自带的回环 Host 限制由这层明确校验代替。允许本站与 `https://chatgpt.com` 的 Origin，其他 Origin 拒绝；每次请求仍需具有对应权限的 OAuth 令牌。
 - 连接方仍须能到达 MCP 服务；私网部署可参考 [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) 单独配置接入。ChatGPT 的可用入口取决于账号与工作区权限。
 - 升级迁移 `015_mcp_oauth.sql` 自动作废旧快照令牌；旧 `/api/agent-tokens` 和 `/api/agent/v1/catalog` 接口已移除。
-- 升级到本次版本需重新构建 Go 二进制并重启后端；启动时自动运行 `016_pre_registered_mcp_clients.sql`，为现有 ChatGPT 客户端更新注册方式并保留既有连接和令牌。仅更新前端文件不会应用 OAuth 修复。
+- 本次编辑功能需要同时发布前端和 Go 后端并重启服务，无需新增数据库迁移。旧版预注册客户端升级时，启动时自动运行 `016_pre_registered_mcp_clients.sql`，为现有 ChatGPT 客户端更新注册方式并保留既有连接和令牌。仅更新前端文件不会应用 OAuth 修复。
 
-验证包含官方 SDK 新旧协议互操作、OAuth/PKCE/并发交换/刷新重放/撤销、分页、删除引用过滤，以及浏览器中的登录、授权、拒绝和连接管理。预注册客户端回归还覆盖元数据网络完全不可用、资料时间戳过期、准确回调限制和已有连接迁移保留。反代回归使用真实回环 HTTP 连接与公网 Host，覆盖四个旧版协议和最新版 SDK 的工具发现、合法与非法 Origin/Host、输出 Schema 验证及完整正文读取；ChatGPT Web 浏览器验收包含登录、授权、初始化、通知、工具发现和只读调用的完整顺序。工具声明只读 OAuth 安全方案及输出结构，`fetch` 另提供供检索客户端读取的 `text` 正文；参考 [OpenAI 工具描述](https://developers.openai.com/plugins/reference) 与 [检索接口约定](https://developers.openai.com/api/docs/mcp)。已通过官方 [MCP Inspector](https://modelcontextprotocol.io/docs/2026-07-28/tools/inspector) 2.13.0 的 legacy/modern 工具发现、严格 Schema 检查及实际读取调用。
+验证包含官方 SDK 新旧协议互操作、OAuth/PKCE/并发交换/刷新重放/撤销、分页、删除引用过滤，以及浏览器中的登录、授权、拒绝和连接管理。预注册客户端回归还覆盖元数据网络完全不可用、资料时间戳过期、准确回调限制和已有连接迁移保留。反代回归使用真实回环 HTTP 连接与公网 Host，覆盖四个旧版协议和最新版 SDK 的工具发现、合法与非法 Origin/Host、输出 Schema 验证及完整正文读取；ChatGPT Web 浏览器验收包含登录、授权、初始化、通知、工具发现和只读调用的完整顺序。工具声明各自的 OAuth 范围及输出结构，`fetch` 另提供供检索客户端读取的 `text` 正文；参考 [OpenAI 工具描述](https://developers.openai.com/plugins/reference) 与 [检索接口约定](https://developers.openai.com/api/docs/mcp)。已通过官方 [MCP Inspector](https://modelcontextprotocol.io/docs/2026-07-28/tools/inspector) 2.13.0 的 legacy/modern 工具发现、严格 Schema 检查及实际读取调用。
 
 ## 环境变量
 

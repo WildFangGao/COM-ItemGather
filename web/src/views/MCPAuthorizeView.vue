@@ -6,14 +6,16 @@ import { api, auth } from '../api'
 const route = useRoute()
 const loading = ref(false)
 const busy = ref(false)
+const edit = ref(false)
 const error = ref('')
-const request = ref<{ id: string; client_name: string; client_id: string; redirect_uri: string }>()
+const request = ref<{ id: string; client_name: string; client_id: string; redirect_uri: string; scope: string }>()
 let generation = 0
 
 watch(() => route.query.request, async value => {
   const current = ++generation
   loading.value = false
   request.value = undefined
+  edit.value = false
   error.value = ''
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value)) {
     error.value = '授权请求无效，请从 AI 客户端重新连接。'
@@ -21,7 +23,7 @@ watch(() => route.query.request, async value => {
   }
   loading.value = true
   try {
-    const result = await api<{ client_name: string; client_id: string; redirect_uri: string }>(`/mcp/oauth/requests/${value}`)
+    const result = await api<{ client_name: string; client_id: string; redirect_uri: string; scope: string }>(`/mcp/oauth/requests/${value}`)
     if (current === generation) request.value = { ...result, id: value }
   } catch (e) { if (current === generation) error.value = (e as Error).message }
   finally { if (current === generation) loading.value = false }
@@ -33,7 +35,7 @@ async function decide(allow: boolean) {
   busy.value = true
   error.value = ''
   try {
-    const result = await api<{ redirect_uri: string }>(`/mcp/oauth/requests/${pending.id}`, { method: 'POST', body: JSON.stringify({ allow }) })
+    const result = await api<{ redirect_uri: string }>(`/mcp/oauth/requests/${pending.id}`, { method: 'POST', body: JSON.stringify({ allow, edit: allow && edit.value }) })
     window.location.assign(result.redirect_uri)
   } catch (e) { error.value = (e as Error).message; busy.value = false }
 }
@@ -41,25 +43,29 @@ async function decide(allow: boolean) {
 
 <template>
   <section class="mcp-authorize">
-    <div class="page-heading"><div><h1>授权创意库只读访问</h1><p>已登录为 {{ auth.user?.nickname }}。</p></div></div>
+    <div class="page-heading"><div><h1>授权访问创意库</h1><p>已登录为 {{ auth.user?.nickname }}。</p></div></div>
     <div class="panel" :aria-busy="loading || busy">
       <p v-if="loading" class="muted">正在核对连接请求…</p>
       <p v-if="error" class="error-text" role="alert">{{ error }}</p>
       <template v-if="request">
         <h2>{{ request.client_name }}</h2>
-        <p>此客户端请求读取团队共享的 Call of Mommy 创意库。</p>
+        <p>此客户端请求访问团队共享的 Call of Mommy 创意库。</p>
         <ul class="mcp-permissions">
           <li>搜索、浏览灵感、公司、商品、道具、其他物品和配方。</li>
           <li>读取正文、设定属性、制作状态和关联关系。</li>
           <li>查看附件文件信息。</li>
         </ul>
-        <p class="muted">此授权不能修改内容，也不能读取账号资料、回收站、备份或附件原图。授权最长有效 30 天，可在“设置 → MCP 只读接入”随时撤销。</p>
+        <label v-if="request.scope.split(' ').includes('creative-library:write')" class="mcp-edit-choice">
+          <input v-model="edit" type="checkbox" :disabled="busy" />
+          <span><strong>同时允许编辑和上传图片</strong><br />客户端可以用你的身份修改已有记录的名称、描述、制作状态和其他设定，追加图片。修改父商品的共用资料会同步到下属口味。更改对全团队可见。</span>
+        </label>
+        <p class="muted">{{ edit ? '允许读取和编辑。' : '当前仅允许读取。' }}客户端不能删除记录或图片，也不能读取账号资料、回收站、备份或附件原图。授权最长有效 30 天，可在“设置 → MCP 接入”随时撤销。</p>
         <dl class="mcp-client-details">
           <dt>客户端标识</dt><dd>{{ request.client_id }}</dd>
           <dt>完成后返回</dt><dd>{{ request.redirect_uri }}</dd>
         </dl>
         <div class="mcp-consent-actions">
-          <button class="primary" :disabled="busy || loading" @click="decide(true)">{{ busy ? '正在处理…' : '允许只读访问' }}</button>
+          <button class="primary" :disabled="busy || loading" @click="decide(true)">{{ busy ? '正在处理…' : edit ? '允许读取和编辑' : '允许只读访问' }}</button>
           <button class="secondary" :disabled="busy || loading" @click="decide(false)">拒绝</button>
         </div>
       </template>
@@ -76,5 +82,7 @@ async function decide(allow: boolean) {
 .mcp-client-details dt { font-weight: 600; font-size: .85rem; margin-top: .7rem; }
 .mcp-client-details dt:first-child { margin-top: 0; }
 .mcp-client-details dd { margin: .3rem 0 0; overflow-wrap: anywhere; font-size: .85rem; }
+.mcp-edit-choice { display: flex; gap: .75rem; align-items: flex-start; line-height: 1.65; padding: 1rem; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.mcp-edit-choice input { flex: none; width: 1.1rem; height: 1.1rem; margin: .25rem 0 0; }
 .mcp-consent-actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.5rem; }
 </style>

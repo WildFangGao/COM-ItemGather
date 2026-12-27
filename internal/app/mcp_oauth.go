@@ -18,15 +18,15 @@ import (
 
 func (a *App) mcpProtectedMetadata(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	writeJSON(w, 200, map[string]any{"resource": a.mcpResource(), "resource_name": "COM 创意库（只读）",
-		"authorization_servers": []string{a.oauthIssuer()}, "scopes_supported": []string{mcpReadScope}, "bearer_methods_supported": []string{"header"}})
+	writeJSON(w, 200, map[string]any{"resource": a.mcpResource(), "resource_name": "COM 创意库",
+		"authorization_servers": []string{a.oauthIssuer()}, "scopes_supported": []string{mcpReadScope, mcpWriteScope}, "bearer_methods_supported": []string{"header"}})
 }
 
 func (a *App) mcpAuthorizationMetadata(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	base := a.oauthIssuer() + "/api/mcp/oauth"
 	writeJSON(w, 200, map[string]any{"issuer": a.oauthIssuer(), "authorization_endpoint": base + "/authorize", "token_endpoint": base + "/token",
-		"registration_endpoint": base + "/register", "revocation_endpoint": base + "/revoke", "scopes_supported": []string{mcpReadScope},
+		"registration_endpoint": base + "/register", "revocation_endpoint": base + "/revoke", "scopes_supported": []string{mcpReadScope, mcpWriteScope},
 		"response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"},
 		"token_endpoint_auth_methods_supported": []string{"none"}, "revocation_endpoint_auth_methods_supported": []string{"none"},
 		"code_challenge_methods_supported": []string{"S256"}, "client_id_metadata_document_supported": true,
@@ -41,7 +41,8 @@ func (a *App) validateMCPAuthorization(r *http.Request) (*server.AuthorizeReques
 			return nil, client, errors.New("授权参数不能重复")
 		}
 	}
-	if values.Get("resource") != a.mcpResource() || (values.Get("scope") != "" && values.Get("scope") != mcpReadScope) || len(values.Get("state")) > 2048 {
+	scope, valid := normalizeMCPScope(values.Get("scope"))
+	if values.Get("resource") != a.mcpResource() || !valid || len(values.Get("state")) > 2048 {
 		return nil, client, errors.New("请求的资源或权限范围无效")
 	}
 	request, err := a.oauth.ValidationAuthorizeRequest(r)
@@ -60,7 +61,12 @@ func (a *App) validateMCPAuthorization(r *http.Request) (*server.AuthorizeReques
 	if err := validateMCPRedirect(encodeJSON(client.RedirectURIs), request.RedirectURI); err != nil {
 		return nil, client, errors.New("回调地址未注册")
 	}
-	request.Scope = mcpReadScope
+	request.Scope = scope
+	// A client omitting scope may offer both options at consent. The explicit
+	// edit choice below is mandatory even when the client requested both.
+	if values.Get("scope") == "" {
+		request.Scope = mcpEditScope
+	}
 	return request, client, nil
 }
 
@@ -113,12 +119,13 @@ func (a *App) showMCPAuthorization(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]string{"client_name": client.ClientName, "client_id": request.ClientID, "redirect_uri": request.RedirectURI, "scope": mcpReadScope})
+	writeJSON(w, 200, map[string]string{"client_name": client.ClientName, "client_id": request.ClientID, "redirect_uri": request.RedirectURI, "scope": request.Scope})
 }
 
 func (a *App) decideMCPAuthorization(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Allow *bool `json:"allow"`
+		Edit  bool  `json:"edit"`
 	}
 	if err := decodeBody(w, r, &input); err != nil {
 		writeError(w, err)
@@ -159,9 +166,16 @@ func (a *App) decideMCPAuthorization(w http.ResponseWriter, r *http.Request) {
 	if !*input.Allow {
 		data["error"] = "access_denied"
 	} else {
+		if input.Edit && request.Scope != mcpEditScope {
+			writeError(w, fail(422, "invalid_scope", "此客户端只申请了读取权限"))
+			return
+		}
+		if !input.Edit {
+			request.Scope = mcpReadScope
+		}
 		request.UserID = security.ID()
 		_, err = tx.ExecContext(ctx, `INSERT INTO mcp_oauth_grants(id,user_id,client_id,client_name,resource,scope,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?)`,
-			request.UserID, currentUser(r).ID, request.ClientID, client.ClientName, a.mcpResource(), mcpReadScope, now(), time.Now().UTC().Add(mcpGrantTTL).Format(time.RFC3339Nano))
+			request.UserID, currentUser(r).ID, request.ClientID, client.ClientName, a.mcpResource(), request.Scope, now(), time.Now().UTC().Add(mcpGrantTTL).Format(time.RFC3339Nano))
 		if err != nil {
 			writeError(w, err)
 			return
@@ -212,9 +226,14 @@ func (a *App) exchangeMCPToken(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, "invalid_target", "令牌仅可用于本站创意库 MCP")
 		return
 	}
-	if scope != "" && scope != mcpReadScope {
-		oauthError(w, "invalid_scope", "只支持创意库只读权限")
-		return
+	if scope != "" {
+		normalized, valid := normalizeMCPScope(scope)
+		if !valid {
+			oauthError(w, "invalid_scope", "创意库权限范围无效")
+			return
+		}
+		r.PostForm.Set("scope", normalized)
+		r.Form.Set("scope", normalized)
 	}
 	// All store operations for an exchange use one transaction. Code consumption
 	// and refresh rotation commit together, including across service restarts.
@@ -357,20 +376,35 @@ func (a *App) requireMCPAuth(next http.Handler) http.Handler {
 			return
 		}
 		token, err := a.oauth.Manager.LoadAccessToken(r.Context(), parts[1])
-		if err != nil || token == nil || token.GetScope() != mcpReadScope {
+		if err != nil || token == nil || (token.GetScope() != mcpReadScope && token.GetScope() != mcpEditScope) {
 			a.mcpAuthChallenge(w)
 			return
 		}
-		if _, err := a.db.ExecContext(r.Context(), "UPDATE mcp_oauth_grants SET last_used_at=? WHERE id=?", now(), token.GetUserID()); err != nil {
+		// OAuth UserID is the grant ID. Only its owner may be the revision actor.
+		var user User
+		stamp := now()
+		err = a.db.QueryRowContext(r.Context(), `UPDATE mcp_oauth_grants SET last_used_at=?
+            WHERE id=? AND scope=? AND revoked_at IS NULL AND expires_at>? AND resource=?
+            AND user_id IN (SELECT id FROM users WHERE status='active') RETURNING user_id`,
+			stamp, token.GetUserID(), token.GetScope(), stamp, a.mcpResource()).Scan(&user.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			a.mcpAuthChallenge(w)
+			return
+		}
+		if err != nil {
 			writeError(w, err)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 65536)
-		next.ServeHTTP(w, r)
+		if token.GetScope() == mcpReadScope {
+			r.Body = http.MaxBytesReader(w, r.Body, 65536)
+		}
+		ctx := context.WithValue(r.Context(), mcpScopeKey, token.GetScope())
+		ctx = context.WithValue(ctx, userKey, user)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
 func (a *App) mcpAuthChallenge(w http.ResponseWriter) {
-	w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+a.oauthIssuer()+`/.well-known/oauth-protected-resource/api/mcp", scope="`+mcpReadScope+`"`)
-	writeError(w, fail(401, "mcp_unauthenticated", "请连接 MCP 并授予创意库只读权限"))
+	w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+a.oauthIssuer()+`/.well-known/oauth-protected-resource/api/mcp", scope="`+mcpEditScope+`"`)
+	writeError(w, fail(401, "mcp_unauthenticated", "请连接 MCP 并授权访问创意库"))
 }

@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { test, expect, type Page } from '@playwright/test'
 
-async function authorizationURL(page: Page, baseURL: string) {
+async function authorizationURL(page: Page, baseURL: string, scope = 'creative-library:read') {
   const registered = await page.request.post('/api/mcp/oauth/register', {
     data: { client_name: '浏览器验收客户端', redirect_uris: ['http://127.0.0.1:17777/callback'], token_endpoint_auth_method: 'none' },
   })
@@ -10,7 +10,7 @@ async function authorizationURL(page: Page, baseURL: string) {
   const verifier = randomBytes(48).toString('base64url')
   const params = new URLSearchParams({
     client_id: clientID, redirect_uri: 'http://127.0.0.1:17777/callback', response_type: 'code',
-    scope: 'creative-library:read', resource: `${baseURL}/api/mcp`, state: 'browser-state',
+    scope, resource: `${baseURL}/api/mcp`, state: 'browser-state',
     code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
   })
   await page.route('http://127.0.0.1:17777/callback**', route => route.fulfill({ contentType: 'text/html', body: '<h1>客户端已收到授权结果</h1>' }))
@@ -30,7 +30,7 @@ test('MCP 登录授权、读取工具与设置中撤销连接', async ({ page, b
   const { url, clientID, verifier } = await authorizationURL(page, baseURL!)
   await page.goto(url)
   await logInForConsent(page)
-  await expect(page.getByText('此授权不能修改内容', { exact: false })).toBeVisible()
+  await expect(page.getByText('当前仅允许读取', { exact: false })).toBeVisible()
   await page.screenshot({ path: '/tmp/com-mcp-consent-desktop.png', fullPage: true })
   await page.getByRole('button', { name: '允许只读访问' }).click()
   await expect(page).toHaveURL(/127\.0\.0\.1:17777\/callback\?/)
@@ -51,7 +51,7 @@ test('MCP 登录授权、读取工具与设置中撤销连接', async ({ page, b
   expect(tools.ok()).toBeTruthy()
   expect((await tools.json()).result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(['fetch', 'get_library_info', 'list_records', 'search'])
   await page.goto(`${baseURL}/settings`)
-  await page.getByRole('button', { name: 'MCP 只读接入', exact: true }).click()
+  await page.getByRole('button', { name: 'MCP 接入', exact: true }).click()
   await expect(page.getByLabel('MCP 服务器地址')).toHaveValue(`${baseURL}/api/mcp`)
   await expect(page.locator('.mcp-connection').filter({ hasText: '浏览器验收客户端' })).toContainText('有效')
   await expect(page.getByRole('button', { name: '生成 15 分钟只读 Token' })).toHaveCount(0)
@@ -89,7 +89,7 @@ test('ChatGPT Web 固定客户端完成登录、初始化、工具发现和只�
   await page.route(`${redirectURI}**`, route => route.fulfill({ contentType: 'text/html', body: '<h1>ChatGPT 已收到授权结果</h1>' }))
   await page.goto(`/api/mcp/oauth/authorize?${params}`)
   await logInForConsent(page, 'ChatGPT')
-  await expect(page.getByText('此授权不能修改内容', { exact: false })).toBeVisible()
+  await expect(page.getByText('当前仅允许读取', { exact: false })).toBeVisible()
   await page.getByRole('button', { name: '允许只读访问', exact: true }).click()
   await expect(page).toHaveURL(url => url.origin + url.pathname === redirectURI)
   const callback = new URL(page.url())
@@ -137,4 +137,31 @@ test('ChatGPT Web 固定客户端完成登录、初始化、工具发现和只�
   expect(document.isError).not.toBe(true)
   expect(document.structuredContent.text).toContain('工具发现后读取的完整正文')
   expect(JSON.parse(document.content[0].text)).toEqual(document.structuredContent)
+})
+
+test('编辑权限默认关闭，明确勾选后发现两个写工具', async ({ page, baseURL }) => {
+  const scope = 'creative-library:read creative-library:write'
+  const { url, clientID, verifier } = await authorizationURL(page, baseURL!, scope)
+  await page.goto(url)
+  await logInForConsent(page)
+  const edit = page.getByRole('checkbox', { name: /同时允许编辑和上传图片/ })
+  await expect(edit).not.toBeChecked()
+  await expect(page.getByRole('button', { name: '允许只读访问' })).toBeVisible()
+  await edit.check()
+  await page.getByRole('button', { name: '允许读取和编辑' }).click()
+  await page.waitForURL(/17777\/callback/)
+  const code = new URL(page.url()).searchParams.get('code')!
+  const response = await page.request.post('/api/mcp/oauth/token', {
+    form: { client_id: clientID, grant_type: 'authorization_code', code, code_verifier: verifier,
+      redirect_uri: 'http://127.0.0.1:17777/callback', resource: `${baseURL}/api/mcp` },
+  })
+  expect(response.ok()).toBeTruthy()
+  const credentials = await response.json()
+  expect(credentials.scope).toBe(scope)
+  const result = await page.request.post('/api/mcp', {
+    headers: { Authorization: `Bearer ${credentials.access_token}`, Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-11-25' },
+    data: { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+  })
+  expect((await result.json()).result.tools.map((tool: {name: string}) => tool.name).sort()).toEqual(
+    ['fetch', 'get_library_info', 'list_records', 'search', 'update_record', 'upload_image'])
 })

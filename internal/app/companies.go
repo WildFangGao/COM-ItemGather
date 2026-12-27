@@ -220,70 +220,78 @@ func (a *App) getCompany(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, c)
 }
+
+type companyInput struct {
+	Version     int    `json:"version"`
+	ChineseName string `json:"chinese_name"`
+	EnglishName string `json:"english_name"`
+	Aliases     string `json:"aliases"`
+	Description string `json:"description"`
+}
+
 func (a *App) saveCompany(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Version     int    `json:"version"`
-		ChineseName string `json:"chinese_name"`
-		EnglishName string `json:"english_name"`
-		Aliases     string `json:"aliases"`
-		Description string `json:"description"`
-	}
+	var body companyInput
 	if err := decodeBody(w, r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
-	body.ChineseName = clean(body.ChineseName, 160)
-	body.EnglishName = clean(body.EnglishName, 160)
-	if body.ChineseName == "" && body.EnglishName == "" {
-		writeError(w, fail(422, "validation", "请至少填写一个公司名称"))
-		return
-	}
-	if len(body.Description) > 100000 || len([]rune(body.Aliases)) > 2000 {
-		writeError(w, fail(422, "validation", "公司设定或别名过长"))
-		return
-	}
-	tx, err := a.db.BeginTx(r.Context(), nil)
+	updating := r.Method == http.MethodPatch
+	item, err := a.persistCompany(r.Context(), r.PathValue("id"), currentUser(r).ID, body, updating, strings.Contains(r.URL.Path, "/revisions/"))
 	if err != nil {
 		writeError(w, err)
 		return
 	}
+	code := http.StatusCreated
+	if updating {
+		code = http.StatusOK
+	}
+	writeJSON(w, code, item)
+}
+
+func (a *App) persistCompany(ctx context.Context, id, user string, body companyInput, updating, restore bool) (Company, error) {
+	body.ChineseName = clean(body.ChineseName, 160)
+	body.EnglishName = clean(body.EnglishName, 160)
+	if body.ChineseName == "" && body.EnglishName == "" {
+		return Company{}, fail(422, "validation", "请至少填写一个公司名称")
+	}
+	if len(body.Description) > 100000 || len([]rune(body.Aliases)) > 2000 {
+		return Company{}, fail(422, "validation", "公司设定或别名过长")
+	}
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Company{}, err
+	}
 	defer tx.Rollback()
-	user := currentUser(r).ID
-	id := r.PathValue("id")
 	stamp := now()
 	var before any
 	c := Company{ID: id, ChineseName: body.ChineseName, EnglishName: body.EnglishName, Aliases: body.Aliases, Description: body.Description, Version: 1, CreatedBy: user, CreatedAt: stamp, UpdatedAt: stamp}
 	action := "create"
-	code := 201
-	if r.Method == "PATCH" {
-		previous, e := loadCompany(r.Context(), tx, id, false)
+	if updating {
+		previous, e := loadCompany(ctx, tx, id, false)
 		if e != nil {
-			writeError(w, e)
-			return
+			return Company{}, e
 		}
 		if previous.Version != body.Version {
-			writeError(w, &APIError{Status: 409, Code: "version_conflict", Message: "公司已被其他人修改", Details: map[string]any{"current": previous, "submitted": body}})
-			return
+			return Company{}, &APIError{Status: 409, Code: "version_conflict", Message: "公司已被其他人修改", Details: map[string]any{"current": previous, "submitted": body}}
 		}
 		before = previous
 		c.Version = previous.Version + 1
 		c.CreatedBy = previous.CreatedBy
 		c.CreatedAt = previous.CreatedAt
 		action = "update"
-		if strings.Contains(r.URL.Path, "/revisions/") {
+		if restore {
 			action = "restore_revision"
 		}
-		code = 200
-		_, err = tx.ExecContext(r.Context(), "UPDATE companies SET chinese_name=?,english_name=?,aliases=?,description=?,version=?,updated_at=? WHERE id=? AND version=?", c.ChineseName, c.EnglishName, c.Aliases, c.Description, c.Version, stamp, id, body.Version)
+		_, err = tx.ExecContext(ctx, "UPDATE companies SET chinese_name=?,english_name=?,aliases=?,description=?,version=?,updated_at=? WHERE id=? AND version=?", c.ChineseName, c.EnglishName, c.Aliases, c.Description, c.Version, stamp, id, body.Version)
 	} else {
 		c.ID = security.ID()
-		_, err = tx.ExecContext(r.Context(), "INSERT INTO companies(id,chinese_name,english_name,aliases,description,version,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)", c.ID, c.ChineseName, c.EnglishName, c.Aliases, c.Description, c.Version, user, stamp, stamp)
+		_, err = tx.ExecContext(ctx, "INSERT INTO companies(id,chinese_name,english_name,aliases,description,version,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)", c.ID, c.ChineseName, c.EnglishName, c.Aliases, c.Description, c.Version, user, stamp, stamp)
 	}
 	if err == nil {
-		_, err = tx.ExecContext(r.Context(), "UPDATE products SET company=? WHERE company_id=?", companyName(c), c.ID)
+		_, err = tx.ExecContext(ctx, "UPDATE products SET company=? WHERE company_id=?", companyName(c), c.ID)
 	}
 	if err == nil {
-		err = addRevision(r.Context(), tx, "company", c.ID, c.Version, &user, action, before, c)
+		err = addRevision(ctx, tx, "company", c.ID, c.Version, &user, action, before, c)
 	}
 	if err == nil {
 		err = a.publish(tx, "company."+action, "company", c.ID)
@@ -292,16 +300,14 @@ func (a *App) saveCompany(w http.ResponseWriter, r *http.Request) {
 		err = tx.Commit()
 	}
 	if err != nil {
-		writeError(w, err)
-		return
+		return Company{}, err
 	}
 	a.afterCommit()
-	c, err = loadCompany(r.Context(), a.db, c.ID, false)
+	c, err = loadCompany(ctx, a.db, c.ID, false)
 	if err != nil {
-		writeError(w, err)
-		return
+		return Company{}, err
 	}
-	writeJSON(w, code, c)
+	return c, nil
 }
 func (a *App) mergeCompany(w http.ResponseWriter, r *http.Request) {
 	var body struct {

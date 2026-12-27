@@ -36,7 +36,7 @@ func mcpOutputSchemas() map[string]any {
 		"get_library_info": mcpObjectSchema(map[string]any{
 			"name": text, "counts": mcpObjectSchema(counts, mcpKinds...), "kinds": map[string]any{"type": "array", "items": kind},
 			"categories": choices, "other_categories": choices, "statuses": choices, "use_categories": strings,
-			"scope":             map[string]any{"type": "string", "const": mcpReadScope},
+			"scope":             map[string]any{"type": "string", "enum": []string{mcpReadScope, mcpEditScope}},
 			"default_page_size": map[string]any{"type": "integer"},
 			"max_page_size":     map[string]any{"type": "integer"},
 			"fields":            map[string]any{"type": "object", "additionalProperties": text},

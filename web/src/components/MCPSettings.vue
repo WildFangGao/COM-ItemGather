@@ -43,7 +43,7 @@ onMounted(async () => {
 
 <template>
   <section class="panel mcp-settings" :aria-busy="loading">
-    <h2>MCP 只读接入</h2>
+    <h2>MCP 接入</h2>
     <p class="muted">让 AI 按需搜索和阅读团队创意库。连接时使用本站账号登录，授权后即可读取灵感、公司、商品、道具、其他物品、配方及关联关系。</p>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <p v-if="loading" class="muted">正在加载接入信息…</p>
@@ -54,19 +54,19 @@ onMounted(async () => {
         <div><button class="secondary" @click="copy(serverURL)">复制 MCP 地址</button></div>
       </div>
       <h3>ChatGPT 网页端</h3>
-      <p>在插件中添加自定义 MCP 服务器，填入上面的地址，认证选择 OAuth，再完成本站登录和只读授权。</p>
+      <p>在插件中添加自定义 MCP 服务器，填入上面的地址，认证选择 OAuth，再完成本站登录。需要修改时在授权页勾选“同时允许编辑和上传图片”。</p>
       <details>
         <summary>本地客户端配置</summary>
         <p class="muted">支持 Streamable HTTP 与 OAuth 的客户端可使用同一地址。Codex 可在 MCP 设置中添加服务器，或将下面的配置加入配置文件后登录授权。</p>
         <pre class="mcp-config">{{ config }}</pre>
         <button class="secondary small" @click="copy(config)">复制 Codex 配置</button>
       </details>
-      <p class="muted mcp-scope">权限为创意库只读。图片仅提供文件信息；账号资料、回收站、系统配置和备份不在授权范围内。</p>
+      <p class="muted mcp-scope">默认只读。已有连接不会自动获得编辑权。需要编辑时请重新授权，客户端需同时申请 creative-library:read 和 creative-library:write，或省略权限列表。编辑连接可修改已有记录和追加图片，不能删除记录或图片。无法读取附件原图、账号资料、回收站、系统配置和备份。</p>
       <h3>已授权连接</h3>
       <p class="muted">授权最长有效 30 天，期间客户端自动刷新访问凭据。撤销后，该连接立即失去访问权限。</p>
       <div v-for="item in connections" :key="item.id" class="device-row mcp-connection">
         <div>
-          <strong>{{ item.client_name }} · {{ connectionStatus(item) }}</strong>
+          <strong>{{ item.client_name }} · {{ connectionStatus(item) }} · {{ item.scope.split(' ').includes('creative-library:write') ? '读取和编辑' : '只读' }}</strong>
           <small>授权 {{ formatDate(item.created_at) }} · 到期 {{ formatDate(item.expires_at) }}<span v-if="item.last_used_at"> · 最近使用 {{ formatDate(item.last_used_at) }}</span></small>
         </div>
         <button v-if="connectionStatus(item) === '有效'" class="secondary small" :disabled="!!revoking" @click="revoke(item)">{{ revoking === item.id ? '正在撤销…' : '撤销授权' }}</button>

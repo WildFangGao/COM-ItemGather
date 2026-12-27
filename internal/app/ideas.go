@@ -314,47 +314,52 @@ func (a *App) getIdea(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, item)
 }
 
+type ideaPatch struct {
+	Version           int       `json:"version"`
+	Content           *string   `json:"content"`
+	DisplayTitle      *string   `json:"display_title"`
+	Summary           *string   `json:"summary"`
+	Notes             *string   `json:"notes"`
+	IdeaTypes         *[]string `json:"idea_types"`
+	ProductDirections *[]string `json:"product_directions"`
+}
+
 func (a *App) updateIdea(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Version           int       `json:"version"`
-		Content           *string   `json:"content"`
-		DisplayTitle      *string   `json:"display_title"`
-		Summary           *string   `json:"summary"`
-		Notes             *string   `json:"notes"`
-		IdeaTypes         *[]string `json:"idea_types"`
-		ProductDirections *[]string `json:"product_directions"`
-	}
+	var body ideaPatch
 	if err := decodeBody(w, r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
-	user := currentUser(r)
-	id := r.PathValue("id")
-	tx, err := a.db.BeginTx(r.Context(), nil)
+	item, err := a.patchIdea(r.Context(), r.PathValue("id"), currentUser(r), body)
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	writeJSON(w, 200, item)
+}
+
+func (a *App) patchIdea(ctx context.Context, id string, user User, body ideaPatch) (Idea, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Idea{}, err
 	}
 	defer tx.Rollback()
-	item, err := loadIdea(r.Context(), tx, id, user.ID, false, true)
+	item, err := loadIdea(ctx, tx, id, user.ID, false, true)
 	if err != nil {
-		writeError(w, err)
-		return
+		return Idea{}, err
 	}
 	if item.Version != body.Version {
-		writeError(w, &APIError{Status: 409, Code: "version_conflict", Message: "这条灵感已被其他人修改", Details: map[string]any{"current": item, "submitted": body}})
-		return
+		return Idea{}, &APIError{Status: 409, Code: "version_conflict", Message: "这条灵感已被其他人修改", Details: map[string]any{"current": item, "submitted": body}}
 	}
 	before := ideaSnapshot(item)
 	manual := map[string]bool{}
-	for _, field := range decodeStrings(mustManualFields(r.Context(), tx, id)) {
+	for _, field := range decodeStrings(mustManualFields(ctx, tx, id)) {
 		manual[field] = true
 	}
 	contentChanged := false
 	if body.Content != nil {
 		if len(*body.Content) > 200000 {
-			writeError(w, fail(413, "too_large", "灵感文字过长"))
-			return
+			return Idea{}, fail(413, "too_large", "灵感文字过长")
 		}
 		contentChanged = item.Content != *body.Content
 		item.Content = *body.Content
@@ -384,9 +389,8 @@ func (a *App) updateIdea(w http.ResponseWriter, r *http.Request) {
 		item.ContentVersion++
 		item.AIStatus = "idle"
 		item.AIError = ""
-		if _, err = tx.ExecContext(r.Context(), "UPDATE ai_tasks SET status='cancelled',updated_at=? WHERE idea_id=? AND status IN ('pending','running')", now(), id); err != nil {
-			writeError(w, err)
-			return
+		if _, err = tx.ExecContext(ctx, "UPDATE ai_tasks SET status='cancelled',updated_at=? WHERE idea_id=? AND status IN ('pending','running')", now(), id); err != nil {
+			return Idea{}, err
 		}
 	}
 	manualList := make([]string, 0, len(manual))
@@ -397,35 +401,29 @@ func (a *App) updateIdea(w http.ResponseWriter, r *http.Request) {
 	item.ManualFields = manualList
 	item.Version++
 	item.UpdatedAt = now()
-	result, err := tx.ExecContext(r.Context(), `UPDATE ideas SET content=?,display_title=?,summary=?,notes=?,idea_types_json=?,product_directions_json=?,manual_fields_json=?,content_version=?,ai_status=?,ai_error=?,version=?,updated_at=? WHERE id=? AND version=?`, item.Content, item.DisplayTitle, item.Summary, item.Notes, encodeJSON(item.IdeaTypes), encodeJSON(item.ProductDirections), encodeJSON(manualList), item.ContentVersion, item.AIStatus, item.AIError, item.Version, item.UpdatedAt, id, body.Version)
+	result, err := tx.ExecContext(ctx, `UPDATE ideas SET content=?,display_title=?,summary=?,notes=?,idea_types_json=?,product_directions_json=?,manual_fields_json=?,content_version=?,ai_status=?,ai_error=?,version=?,updated_at=? WHERE id=? AND version=?`, item.Content, item.DisplayTitle, item.Summary, item.Notes, encodeJSON(item.IdeaTypes), encodeJSON(item.ProductDirections), encodeJSON(manualList), item.ContentVersion, item.AIStatus, item.AIError, item.Version, item.UpdatedAt, id, body.Version)
 	if err != nil {
-		writeError(w, err)
-		return
+		return Idea{}, err
 	}
 	count, _ := result.RowsAffected()
 	if count != 1 {
-		writeError(w, fail(409, "version_conflict", "这条灵感已被其他人修改"))
-		return
+		return Idea{}, fail(409, "version_conflict", "这条灵感已被其他人修改")
 	}
-	if err = addRevision(r.Context(), tx, "idea", id, item.Version, &user.ID, "update", before, ideaSnapshot(item)); err != nil {
-		writeError(w, err)
-		return
+	if err = addRevision(ctx, tx, "idea", id, item.Version, &user.ID, "update", before, ideaSnapshot(item)); err != nil {
+		return Idea{}, err
 	}
 	if err = a.publish(tx, "idea.updated", "idea", id); err != nil {
-		writeError(w, err)
-		return
+		return Idea{}, err
 	}
 	if err = tx.Commit(); err != nil {
-		writeError(w, err)
-		return
+		return Idea{}, err
 	}
 	a.afterCommit()
-	item, err = loadIdea(r.Context(), a.db, id, user.ID, true, true)
+	item, err = loadIdea(ctx, a.db, id, user.ID, true, true)
 	if err != nil {
-		writeError(w, err)
-		return
+		return Idea{}, err
 	}
-	writeJSON(w, 200, item)
+	return item, nil
 }
 func mustManualFields(ctx context.Context, q querier, id string) string {
 	var raw string

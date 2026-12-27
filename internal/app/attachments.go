@@ -44,88 +44,122 @@ func (a *App) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, fail(422, "validation", "请选择要添加附件的记录"))
 		return
 	}
-	maxBytes := a.cfg.MaxUploadBytes
-	if kind == "company" && maxBytes > 3*1024*1024 {
-		maxBytes = 3 * 1024 * 1024
-	}
-	unlock, err := a.lockAttachments(r.Context())
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	defer unlock()
-	clientID := strings.TrimSpace(r.FormValue("client_id"))
-	if len(clientID) > 100 {
-		writeError(w, fail(422, "validation", "附件提交标识过长"))
-		return
-	}
-	if clientID != "" {
-		var existing Attachment
-		var thumbnail bool
-		err := a.db.QueryRowContext(r.Context(), `SELECT id,COALESCE(idea_id,''),COALESCE(product_id,''),COALESCE(company_id,''),original_name,mime_type,size,thumbnail_path IS NOT NULL,created_at FROM attachments WHERE uploader_id=? AND client_id=?`, currentUser(r).ID, clientID).Scan(&existing.ID, &existing.IdeaID, &existing.ProductID, &existing.CompanyID, &existing.OriginalName, &existing.MimeType, &existing.Size, &thumbnail, &existing.CreatedAt)
-		if err == nil {
-			if existing.IdeaID != ideaID || existing.ProductID != productID || existing.CompanyID != companyID {
-				writeError(w, fail(409, "idempotency_conflict", "附件提交标识已用于另一条记录"))
-				return
-			}
-			existing.URL = "/api/attachments/" + existing.ID
-			if thumbnail {
-				existing.ThumbnailURL = existing.URL + "?thumbnail=1"
-			}
-			writeJSON(w, 200, existing)
-			return
-		}
-		if err != sql.ErrNoRows {
-			writeError(w, err)
-			return
-		}
-	}
-	var count int
-	a.db.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM attachments WHERE "+kind+"_id=?", parentID).Scan(&count)
-	if kind != "company" && count >= a.cfg.MaxAttachments {
-		writeError(w, fail(422, "attachment_limit", "附件数量已达到上限"))
-		return
-	}
-	var parentCount int
-	a.db.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM "+map[string]string{"company": "companies", "idea": "ideas", "product": "products"}[kind]+" WHERE id=? AND deleted_at IS NULL", parentID).Scan(&parentCount)
-	if parentCount != 1 {
-		writeError(w, fail(404, "not_found", "要添加附件的记录不存在"))
-		return
-	}
-	var oldLogoID string
-	var oldLogoSize int64
-	oldPaths := []string{}
-	if kind == "company" {
-		if err = a.db.QueryRowContext(r.Context(), "SELECT id,size FROM attachments WHERE company_id=?", parentID).Scan(&oldLogoID, &oldLogoSize); err != nil && err != sql.ErrNoRows {
-			writeError(w, err)
-			return
-		}
-		if oldLogoID != r.FormValue("replace_id") {
-			writeError(w, fail(409, "logo_changed", "公司 Logo 已变化，请刷新后再更换"))
-			return
-		}
-		oldPaths = a.attachmentPaths(r.Context(), a.db, "company", parentID)
-	}
-	var used int64
-	a.db.QueryRowContext(r.Context(), "SELECT COALESCE(SUM(size),0) FROM attachments").Scan(&used)
 	file, header, err := r.FormFile("file")
 	if err != nil {
 		writeError(w, fail(422, "validation", "请选择要上传的图片"))
 		return
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	attachment, created, err := a.storeAttachment(r.Context(), currentUser(r).ID, attachmentUpload{
+		Kind: kind, ParentID: parentID, ClientID: r.FormValue("client_id"), ReplaceID: r.FormValue("replace_id"), Filename: header.Filename, Body: file,
+	})
 	if err != nil {
 		writeError(w, err)
 		return
 	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, attachment)
+}
+
+type attachmentUpload struct {
+	Kind, ParentID, ClientID, ReplaceID, Filename string
+	Body                                          io.Reader
+}
+
+func (a *App) storeAttachment(ctx context.Context, uploader string, upload attachmentUpload) (Attachment, bool, error) {
+	kind, parentID := upload.Kind, upload.ParentID
+	table := map[string]string{"company": "companies", "idea": "ideas", "product": "products"}[kind]
+	if table == "" || parentID == "" {
+		return Attachment{}, false, fail(422, "validation", "请选择要添加附件的记录")
+	}
+	var ideaID, productID, companyID string
+	switch kind {
+	case "idea":
+		ideaID = parentID
+	case "company":
+		companyID = parentID
+	case "product":
+		productID = parentID
+	}
+	maxBytes := a.cfg.MaxUploadBytes
+	if kind == "company" && maxBytes > 3*1024*1024 {
+		maxBytes = 3 * 1024 * 1024
+	}
+	unlock, err := a.lockAttachments(ctx)
+	if err != nil {
+		return Attachment{}, false, err
+	}
+	defer unlock()
+	checkParent := func(q querier) error {
+		var exists int
+		if e := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table+" WHERE id=? AND deleted_at IS NULL", parentID).Scan(&exists); e != nil {
+			return e
+		}
+		if exists != 1 {
+			return fail(404, "not_found", "要添加附件的记录不存在")
+		}
+		return nil
+	}
+	if err = checkParent(a.db); err != nil {
+		return Attachment{}, false, err
+	}
+	clientID := strings.TrimSpace(upload.ClientID)
+	if len(clientID) > 100 {
+		return Attachment{}, false, fail(422, "validation", "附件提交标识过长")
+	}
+	if clientID != "" {
+		var existing Attachment
+		var thumbnail bool
+		err := a.db.QueryRowContext(ctx, `SELECT id,COALESCE(idea_id,''),COALESCE(product_id,''),COALESCE(company_id,''),original_name,mime_type,size,thumbnail_path IS NOT NULL,created_at FROM attachments WHERE uploader_id=? AND client_id=?`, uploader, clientID).Scan(&existing.ID, &existing.IdeaID, &existing.ProductID, &existing.CompanyID, &existing.OriginalName, &existing.MimeType, &existing.Size, &thumbnail, &existing.CreatedAt)
+		if err == nil {
+			if existing.IdeaID != ideaID || existing.ProductID != productID || existing.CompanyID != companyID {
+				return Attachment{}, false, fail(409, "idempotency_conflict", "附件提交标识已用于另一条记录")
+			}
+			existing.URL = "/api/attachments/" + existing.ID
+			if thumbnail {
+				existing.ThumbnailURL = existing.URL + "?thumbnail=1"
+			}
+			return existing, false, nil
+		}
+		if err != sql.ErrNoRows {
+			return Attachment{}, false, err
+		}
+	}
+	var count int
+	if err = a.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM attachments WHERE "+kind+"_id=?", parentID).Scan(&count); err != nil {
+		return Attachment{}, false, err
+	}
+	if kind != "company" && count >= a.cfg.MaxAttachments {
+		return Attachment{}, false, fail(422, "attachment_limit", "附件数量已达到上限")
+	}
+	var oldLogoID string
+	var oldLogoSize int64
+	oldPaths := []string{}
+	if kind == "company" {
+		if err = a.db.QueryRowContext(ctx, "SELECT id,size FROM attachments WHERE company_id=?", parentID).Scan(&oldLogoID, &oldLogoSize); err != nil && err != sql.ErrNoRows {
+			return Attachment{}, false, err
+		}
+		if oldLogoID != upload.ReplaceID {
+			return Attachment{}, false, fail(409, "logo_changed", "公司 Logo 已变化，请刷新后再更换")
+		}
+		oldPaths = a.attachmentPaths(ctx, a.db, "company", parentID)
+	}
+	var used int64
+	if err = a.db.QueryRowContext(ctx, "SELECT COALESCE(SUM(size),0) FROM attachments").Scan(&used); err != nil {
+		return Attachment{}, false, err
+	}
+	data, err := io.ReadAll(io.LimitReader(upload.Body, maxBytes+1))
+	if err != nil {
+		return Attachment{}, false, err
+	}
 	if int64(len(data)) > maxBytes {
-		writeError(w, fail(413, "upload_too_large", "图片超过大小限制"))
-		return
+		return Attachment{}, false, fail(413, "upload_too_large", "图片超过大小限制")
 	}
 	if len(data) == 0 || used-oldLogoSize+int64(len(data)) > a.cfg.MaxStorageBytes {
-		writeError(w, fail(413, "storage_limit", "存储空间不足或文件为空"))
-		return
+		return Attachment{}, false, fail(413, "storage_limit", "存储空间不足或文件为空")
 	}
 	mimeType := http.DetectContentType(data)
 	extension := ""
@@ -137,40 +171,34 @@ func (a *App) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 	case "image/webp":
 		extension = ".webp"
 	default:
-		writeError(w, fail(415, "unsupported_image", "只支持 JPEG、PNG 和 WebP 图片"))
-		return
+		return Attachment{}, false, fail(415, "unsupported_image", "只支持 JPEG、PNG 和 WebP 图片")
 	}
 	config, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || config.Width < 1 || config.Height < 1 || config.Width > 30000 || config.Height > 30000 || int64(config.Width)*int64(config.Height) > 40000000 {
-		writeError(w, fail(415, "invalid_image", "图片内容损坏或尺寸无效"))
-		return
+		return Attachment{}, false, fail(415, "invalid_image", "图片内容损坏或尺寸无效")
 	}
 	if err = os.MkdirAll(a.cfg.AttachmentDir, 0o700); err != nil {
-		writeError(w, err)
-		return
+		return Attachment{}, false, err
 	}
 	id := security.ID()
 	filename := id + extension
 	path := filepath.Join(a.cfg.AttachmentDir, filename)
 	temporary := filepath.Join(a.cfg.AttachmentDir, "."+id+".tmp")
 	if err = os.WriteFile(temporary, data, 0o600); err != nil {
-		writeError(w, err)
-		return
+		return Attachment{}, false, err
 	}
 	if err = os.Rename(temporary, path); err != nil {
 		os.Remove(temporary)
-		writeError(w, err)
-		return
+		return Attachment{}, false, err
 	}
 	thumbnailPath, thumbErr := makeThumbnail(data, a.cfg.AttachmentDir, id)
 	if thumbErr != nil {
 		removeFiles([]string{path, thumbnailPath})
-		writeError(w, fail(415, "invalid_image", "图片内容损坏，无法读取"))
-		return
+		return Attachment{}, false, fail(415, "invalid_image", "图片内容损坏，无法读取")
 	}
 	thumbnail := filepath.Base(thumbnailPath)
 	timestamp := now()
-	originalName := clean(filepath.Base(header.Filename), 200)
+	originalName := clean(filepath.Base(upload.Filename), 200)
 	if originalName == "" {
 		originalName = "image" + extension
 	}
@@ -182,26 +210,24 @@ func (a *App) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 	} else {
 		companyValue = companyID
 	}
-	tx, err := a.db.BeginTx(r.Context(), nil)
+	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		removeFiles([]string{path, thumbnailPath})
-		writeError(w, err)
-		return
+		return Attachment{}, false, err
 	}
 	defer tx.Rollback()
-	if oldLogoID != "" {
-		_, err = tx.ExecContext(r.Context(), "DELETE FROM attachments WHERE id=?", oldLogoID)
+	if err = checkParent(tx); err == nil && oldLogoID != "" {
+		_, err = tx.ExecContext(ctx, "DELETE FROM attachments WHERE id=?", oldLogoID)
 	}
 	if err == nil {
-		_, err = tx.ExecContext(r.Context(), "INSERT INTO attachments(id,client_id,idea_id,product_id,company_id,uploader_id,original_name,mime_type,size,file_path,thumbnail_path,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", id, nullString(clientID), ideaValue, productValue, companyValue, currentUser(r).ID, originalName, mimeType, len(data), filename, nullString(thumbnail), timestamp)
+		_, err = tx.ExecContext(ctx, "INSERT INTO attachments(id,client_id,idea_id,product_id,company_id,uploader_id,original_name,mime_type,size,file_path,thumbnail_path,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", id, nullString(clientID), ideaValue, productValue, companyValue, uploader, originalName, mimeType, len(data), filename, nullString(thumbnail), timestamp)
 	}
 	if err == nil {
 		err = tx.Commit()
 	}
 	if err != nil {
 		removeFiles([]string{path, thumbnailPath})
-		writeError(w, err)
-		return
+		return Attachment{}, false, err
 	}
 	removeFiles(oldPaths)
 	a.emit("attachment.changed", "attachment", "")
@@ -209,7 +235,7 @@ func (a *App) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 	if thumbnail != "" {
 		attachment.ThumbnailURL = attachment.URL + "?thumbnail=1"
 	}
-	writeJSON(w, 201, attachment)
+	return attachment, true, nil
 }
 
 func makeThumbnail(data []byte, directory, id string) (string, error) {

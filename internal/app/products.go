@@ -458,42 +458,48 @@ func (a *App) getProduct(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, item)
 }
 
+type productPatch struct {
+	Version            int           `json:"version"`
+	VariantName        *string       `json:"variant_name"`
+	VariantDescription *string       `json:"variant_description"`
+	CompanyID          *string       `json:"company_id"`
+	UseCategory        *string       `json:"use_category"`
+	ToolSettings       *ToolSettings `json:"tool_settings"`
+	ChineseName        *string       `json:"chinese_name"`
+	EnglishName        *string       `json:"english_name"`
+	Company            *string       `json:"company"`
+	Category           *string       `json:"category"`
+	Description        *string       `json:"description"`
+	DevelopmentStatus  *string       `json:"development_status"`
+	Attributes         *[]Attribute  `json:"attributes"`
+}
+
 func (a *App) updateProduct(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Version            int           `json:"version"`
-		VariantName        *string       `json:"variant_name"`
-		VariantDescription *string       `json:"variant_description"`
-		CompanyID          *string       `json:"company_id"`
-		UseCategory        *string       `json:"use_category"`
-		ToolSettings       *ToolSettings `json:"tool_settings"`
-		ChineseName        *string       `json:"chinese_name"`
-		EnglishName        *string       `json:"english_name"`
-		Company            *string       `json:"company"`
-		Category           *string       `json:"category"`
-		Description        *string       `json:"description"`
-		DevelopmentStatus  *string       `json:"development_status"`
-		Attributes         *[]Attribute  `json:"attributes"`
-	}
+	var body productPatch
 	if err := decodeBody(w, r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
-	user := currentUser(r)
-	id := r.PathValue("id")
-	tx, err := a.db.BeginTx(r.Context(), nil)
+	item, err := a.patchProduct(r.Context(), r.PathValue("id"), currentUser(r), body)
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	writeJSON(w, 200, item)
+}
+
+func (a *App) patchProduct(ctx context.Context, id string, user User, body productPatch) (Product, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Product{}, err
 	}
 	defer tx.Rollback()
-	item, err := loadProduct(r.Context(), tx, id, false, true)
+	item, err := loadProduct(ctx, tx, id, false, true)
 	if err != nil {
-		writeError(w, err)
-		return
+		return Product{}, err
 	}
 	if item.Version != body.Version {
-		writeError(w, &APIError{Status: 409, Code: "version_conflict", Message: "这个物品已被其他人修改", Details: map[string]any{"current": item, "submitted": body}})
-		return
+		return Product{}, &APIError{Status: 409, Code: "version_conflict", Message: "这个物品已被其他人修改", Details: map[string]any{"current": item, "submitted": body}}
 	}
 	before := productSnapshot(item)
 	if body.VariantName != nil {
@@ -502,9 +508,8 @@ func (a *App) updateProduct(w http.ResponseWriter, r *http.Request) {
 	if body.VariantDescription != nil {
 		item.VariantDescription = *body.VariantDescription
 	}
-	if err = validateVariant(r.Context(), tx, item); err != nil {
-		writeError(w, err)
-		return
+	if err = validateVariant(ctx, tx, item); err != nil {
+		return Product{}, err
 	}
 	if body.ChineseName != nil {
 		item.ChineseName = clean(*body.ChineseName, 160)
@@ -519,38 +524,33 @@ func (a *App) updateProduct(w http.ResponseWriter, r *http.Request) {
 		} else if body.Company != nil {
 			companyName = *body.Company
 		}
-		item.CompanyID, item.Company, err = resolveItemCompany(r.Context(), tx, item.ItemKind, companyID, companyName, user.ID)
+		item.CompanyID, item.Company, err = resolveItemCompany(ctx, tx, item.ItemKind, companyID, companyName, user.ID)
 		if err != nil {
-			writeError(w, err)
-			return
+			return Product{}, err
 		}
 	}
 	if body.UseCategory != nil {
-		if err = ensureUseCategory(r.Context(), tx, *body.UseCategory); err != nil {
-			writeError(w, err)
-			return
+		if err = ensureUseCategory(ctx, tx, *body.UseCategory); err != nil {
+			return Product{}, err
 		}
 		item.UseCategory = clean(*body.UseCategory, 80)
 	}
 	if body.ToolSettings != nil {
 		if err = validateToolSettings(*body.ToolSettings); err != nil {
-			writeError(w, err)
-			return
+			return Product{}, err
 		}
 		item.ToolSettings = *body.ToolSettings
 	}
 
 	if body.Category != nil {
-		item.Category, err = ensureItemCategory(r.Context(), tx, *body.Category, item.ItemKind)
+		item.Category, err = ensureItemCategory(ctx, tx, *body.Category, item.ItemKind)
 		if err != nil {
-			writeError(w, err)
-			return
+			return Product{}, err
 		}
 	}
 	if body.Description != nil {
 		if len(*body.Description) > 100000 {
-			writeError(w, fail(413, "too_large", "物品描述过长"))
-			return
+			return Product{}, fail(413, "too_large", "物品描述过长")
 		}
 		item.Description = *body.Description
 	}
@@ -560,65 +560,56 @@ func (a *App) updateProduct(w http.ResponseWriter, r *http.Request) {
 	if body.Attributes != nil {
 		attrs, attrErr := validAttributes(*body.Attributes)
 		if attrErr != nil {
-			writeError(w, attrErr)
-			return
+			return Product{}, attrErr
 		}
 		item.Attributes = attrs
 	}
 	if item.ParentProductID != "" && !sameProductShared(before, item) {
-		writeError(w, fail(422, "validation", "商品名称、公司、分类与描述请在所属商品中修改"))
-		return
+		return Product{}, fail(422, "validation", "商品名称、公司、分类与描述请在所属商品中修改")
 	}
-	statusID, legacyStatus, statusLabel, err := resolveProductStatus(r.Context(), tx, item.DevelopmentStatus)
+	statusID, legacyStatus, statusLabel, err := resolveProductStatus(ctx, tx, item.DevelopmentStatus)
 	if err != nil {
-		writeError(w, err)
-		return
+		return Product{}, err
 	}
 	item.DevelopmentStatusLabel = statusLabel
 	item.Version++
 	item.UpdatedAt = now()
-	result, err := tx.ExecContext(r.Context(), "UPDATE products SET chinese_name=?,english_name=?,company=?,category=?,description=?,development_status=?,company_id=?,use_category=?,tool_settings_json=?,status_option_id=?,variant_name=?,variant_description=?,version=?,updated_at=? WHERE id=? AND version=?", item.ChineseName, item.EnglishName, item.Company, item.Category, item.Description, legacyStatus, nullString(item.CompanyID), item.UseCategory, encodeJSON(item.ToolSettings), statusID, item.VariantName, item.VariantDescription, item.Version, item.UpdatedAt, id, body.Version)
+	result, err := tx.ExecContext(ctx, "UPDATE products SET chinese_name=?,english_name=?,company=?,category=?,description=?,development_status=?,company_id=?,use_category=?,tool_settings_json=?,status_option_id=?,variant_name=?,variant_description=?,version=?,updated_at=? WHERE id=? AND version=?", item.ChineseName, item.EnglishName, item.Company, item.Category, item.Description, legacyStatus, nullString(item.CompanyID), item.UseCategory, encodeJSON(item.ToolSettings), statusID, item.VariantName, item.VariantDescription, item.Version, item.UpdatedAt, id, body.Version)
 	if err != nil {
-		writeError(w, err)
-		return
+		return Product{}, err
 	}
 	count, _ := result.RowsAffected()
 	if count != 1 {
-		writeError(w, fail(409, "version_conflict", "物品版本已变化"))
-		return
+		return Product{}, fail(409, "version_conflict", "物品版本已变化")
 	}
 	if body.Attributes != nil {
-		if err = replaceProductAttributes(r.Context(), tx, id, item.Attributes); err != nil {
-			writeError(w, err)
-			return
+		if err = replaceProductAttributes(ctx, tx, id, item.Attributes); err != nil {
+			return Product{}, err
 		}
 	}
-	if err = addRevision(r.Context(), tx, "product", id, item.Version, &user.ID, "update", before, productSnapshot(item)); err != nil {
-		writeError(w, err)
-		return
+	if err = addRevision(ctx, tx, "product", id, item.Version, &user.ID, "update", before, productSnapshot(item)); err != nil {
+		return Product{}, err
 	}
-	if err = a.syncProductShared(r.Context(), tx, before, item, user.ID, nil); err != nil {
-		writeError(w, err)
-		return
+	if err = a.syncProductShared(ctx, tx, before, item, user.ID, nil); err != nil {
+		return Product{}, err
 	}
 	if item.ParentProductID != "" && sameProductShared(before, item) {
-		if err = a.touchVariantParent(r.Context(), tx, item.ParentProductID, user.ID); err != nil {
-			writeError(w, err)
-			return
+		if err = a.touchVariantParent(ctx, tx, item.ParentProductID, user.ID); err != nil {
+			return Product{}, err
 		}
 	}
-	a.publish(tx, "product.updated", "product", id)
+	if err = a.publish(tx, "product.updated", "product", id); err != nil {
+		return Product{}, err
+	}
 	if err = tx.Commit(); err != nil {
-		writeError(w, err)
-		return
+		return Product{}, err
 	}
 	a.afterCommit()
-	item, err = loadProduct(r.Context(), a.db, id, false, true)
+	item, err = loadProduct(ctx, a.db, id, false, true)
 	if err != nil {
-		writeError(w, err)
-		return
+		return Product{}, err
 	}
-	writeJSON(w, 200, item)
+	return item, nil
 }
 
 func (a *App) deleteProduct(w http.ResponseWriter, r *http.Request) {

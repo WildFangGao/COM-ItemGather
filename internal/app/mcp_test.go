@@ -42,13 +42,18 @@ func registerTestMCPClient(t *testing.T, owner *testClient) string {
 
 func beginTestMCPAuthorization(t *testing.T, env *testEnvironment, clientID string) (string, string) {
 	t.Helper()
+	return beginScopedMCPAuthorization(t, env, clientID, mcpReadScope)
+}
+
+func beginScopedMCPAuthorization(t *testing.T, env *testEnvironment, clientID, scope string) (string, string) {
+	t.Helper()
 	verifier, err := security.RandomToken(48)
 	if err != nil {
 		t.Fatal(err)
 	}
 	digest := sha256.Sum256([]byte(verifier))
 	parameters := url.Values{"response_type": {"code"}, "client_id": {clientID}, "redirect_uri": {"http://127.0.0.1:8888/callback"},
-		"scope": {mcpReadScope}, "resource": {env.app.mcpResource()}, "state": {"test-state"}, "code_challenge_method": {"S256"},
+		"scope": {scope}, "resource": {env.app.mcpResource()}, "state": {"test-state"}, "code_challenge_method": {"S256"},
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(digest[:])}}
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := client.Get(env.server.URL + "/api/mcp/oauth/authorize?" + parameters.Encode())
