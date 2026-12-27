@@ -55,6 +55,7 @@ test('MCP 登录授权、读取工具与设置中撤销连接', async ({ page, b
   await page.getByRole('button', { name: 'MCP 接入', exact: true }).click()
   await expect(page.getByLabel('MCP 服务器地址')).toHaveValue(`${baseURL}/api/mcp`)
   await expect(page.locator('.mcp-connection').filter({ hasText: '浏览器验收客户端' })).toContainText('有效')
+  await expect(page.locator('.mcp-connection').filter({ hasText: '浏览器验收客户端' })).toContainText('服务端可用 4 个工具')
   await expect(page.getByRole('button', { name: '生成 15 分钟只读 Token' })).toHaveCount(0)
   await page.getByRole('button', { name: '撤销授权', exact: true }).click()
   await expect(page.locator('.mcp-connection').filter({ hasText: '浏览器验收客户端' })).toContainText('已撤销')
@@ -163,4 +164,9 @@ test('明确选择读取和编辑后发现两个写工具', async ({ page, baseU
   })
   expect((await result.json()).result.tools.map((tool: {name: string}) => tool.name).sort()).toEqual(
     ['fetch', 'get_library_info', 'list_records', 'search', 'update_record', 'upload_image'])
+  await page.goto(`${baseURL}/settings`)
+  await page.getByRole('button', { name: 'MCP 接入', exact: true }).click()
+  const connection = page.locator('.mcp-connection').filter({ hasText: '浏览器验收客户端' }).filter({ hasText: '有效 · 读取和编辑' }).first()
+  await expect(connection).toContainText('服务端可用 6 个工具')
+  await expect(connection).toContainText('update_record、upload_image')
 })

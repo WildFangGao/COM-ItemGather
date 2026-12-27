@@ -322,6 +322,20 @@ func (a *App) mcpFetch(ctx context.Context, key string) (map[string]any, error) 
 	return map[string]any{"id": key, "kind": kind, "title": summary.Title, "text": encodeJSON(fields), "url": a.mcpSummaryURL(summary), "record": fields, "related": related}, nil
 }
 
+// Keep the diagnostics visible even to clients with a cached, strict result
+// schema. Tests compare this list with tools/list for both OAuth scopes.
+func mcpToolNames(scope string) []string {
+	tools := []string{"get_library_info", "search", "list_records", "fetch"}
+	switch scope {
+	case mcpEditScope:
+		return append(tools, "update_record", "upload_image")
+	case mcpReadScope:
+		return tools
+	default:
+		return nil
+	}
+}
+
 func (a *App) mcpLibraryInfo(ctx context.Context) (map[string]any, error) {
 	counts := map[string]int{}
 	for _, kind := range mcpKinds {
@@ -363,7 +377,9 @@ func (a *App) mcpLibraryInfo(ctx context.Context) (map[string]any, error) {
 	}
 	return map[string]any{"name": "Call of Mommy 创意库", "counts": counts, "kinds": mcpKinds, "categories": categories, "other_categories": otherCategories, "statuses": statuses, "use_categories": useCategories,
 		"scope": mcpScope(ctx), "default_page_size": 20, "max_page_size": 50,
-		"fields": map[string]string{"parent_product_id": "商品口味／样式的父商品 ID；商品本身为空，下属口味彼此同级", "variant_group_id": "旧版兼容分组 ID，父子关系使用 parent_product_id", "variant_name": "口味／样式名称，可留空；variant_description 为当前款差异说明", "id": "kind:id；fetch 使用完整 ID，company_id 筛选使用不带前缀的公司 ID", "attributes": "商品、道具与其他物品的动态设定属性；certainty 为 asserted/tentative/undecided", "category": "商品与道具使用 categories；其他物品使用独立的 other_categories，且没有所属公司", "idea_types": "灵感主要讨论的方面", "product_directions": "灵感中有明确依据的商品品类",
+		"fields": map[string]string{
+			"scope":             "当前连接在服务端可用的工具为 " + strings.Join(mcpToolNames(mcpScope(ctx)), ", "),
+			"parent_product_id": "商品口味／样式的父商品 ID；商品本身为空，下属口味彼此同级", "variant_group_id": "旧版兼容分组 ID，父子关系使用 parent_product_id", "variant_name": "口味／样式名称，可留空；variant_description 为当前款差异说明", "id": "kind:id；fetch 使用完整 ID，company_id 筛选使用不带前缀的公司 ID", "attributes": "商品、道具与其他物品的动态设定属性；certainty 为 asserted/tentative/undecided", "category": "商品与道具使用 categories；其他物品使用独立的 other_categories，且没有所属公司", "idea_types": "灵感主要讨论的方面", "product_directions": "灵感中有明确依据的商品品类",
 			"related": "关联摘要；list_records 的 related_to 可分页读取所有关联", "verification": "配方验证状态 untested/verified/invalid", "attachments": "仅文件名、类型、大小、时间等元信息",
 			"relations":          "candidate/adopted/rejected 为灵感关联状态；company_item/recipe_output/recipe_ingredient/product_variant 为公司物品/配方产物/配方材料/下属商品口味／样式",
 			"deleted_references": "已删除材料和产物仅保留引用 ID 与数量；详情不可读取"}}, nil

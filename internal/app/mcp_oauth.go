@@ -309,14 +309,15 @@ func (a *App) exchangeMCPToken(w http.ResponseWriter, r *http.Request) {
 }
 
 type MCPGrant struct {
-	ID         string `json:"id"`
-	ClientName string `json:"client_name"`
-	ClientID   string `json:"client_id"`
-	Scope      string `json:"scope"`
-	CreatedAt  string `json:"created_at"`
-	ExpiresAt  string `json:"expires_at"`
-	LastUsedAt string `json:"last_used_at,omitempty"`
-	RevokedAt  string `json:"revoked_at,omitempty"`
+	ID         string   `json:"id"`
+	ClientName string   `json:"client_name"`
+	ClientID   string   `json:"client_id"`
+	Scope      string   `json:"scope"`
+	Tools      []string `json:"tools,omitempty"`
+	CreatedAt  string   `json:"created_at"`
+	ExpiresAt  string   `json:"expires_at"`
+	LastUsedAt string   `json:"last_used_at,omitempty"`
+	RevokedAt  string   `json:"revoked_at,omitempty"`
 }
 
 func (a *App) listMCPGrants(w http.ResponseWriter, r *http.Request) {
@@ -334,6 +335,9 @@ func (a *App) listMCPGrants(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(&item.ID, &item.ClientName, &item.ClientID, &item.Scope, &item.CreatedAt, &item.ExpiresAt, &item.LastUsedAt, &item.RevokedAt); err != nil {
 			writeError(w, err)
 			return
+		}
+		if item.RevokedAt == "" && item.ExpiresAt > now() {
+			item.Tools = mcpToolNames(item.Scope)
 		}
 		items = append(items, item)
 	}
@@ -373,6 +377,8 @@ func (a *App) revokeMCPToken(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) requireMCPAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Discovery and business results are specific to the current grant.
+		w.Header().Add("Vary", "Authorization")
 		// Nginx reaches the loopback listener using the public Host. Validate
 		// that authority here instead of the SDK's loopback-only Host policy.
 		issuer, err := url.Parse(a.oauthIssuer())

@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/png"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -79,7 +80,11 @@ func TestMCPEditConsentAndIsolation(t *testing.T) {
 	reader := scopedGrant(t, env, c, mcpEditScope, false)
 	editor := scopedGrant(t, env, c, mcpWriteScope+" "+mcpReadScope, true)
 	for _, cred := range []testMCPCredentials{reader, editor, reader} {
-		status, data, _ := testMCPRequest(t, env, cred.AccessToken, "tools/list", map[string]any{})
+		status, data, headers := testMCPRequest(t, env, cred.AccessToken, "tools/list", map[string]any{})
+		cache := headers.Get("Cache-Control")
+		if (!strings.Contains(cache, "no-cache") && !strings.Contains(cache, "no-store")) || !strings.Contains(strings.Join(headers.Values("Vary"), ","), "Authorization") {
+			t.Fatal("discovery must not be cached across grants")
+		}
 		assertStatus(t, status, 200, data)
 		var msg struct{ Result struct{ Tools []mcp.Tool } }
 		if err := json.Unmarshal(data, &msg); err != nil {
@@ -98,6 +103,15 @@ func TestMCPEditConsentAndIsolation(t *testing.T) {
 			t.Fatalf("unsafe tools %v", got)
 		}
 		info := testMCPData[map[string]any](t, testMCPCall(t, env, cred.AccessToken, "get_library_info", map[string]any{}))
+		names := mcpToolNames(cred.Scope)
+		if len(names) != len(got) || info["fields"].(map[string]any)["scope"] != "当前连接在服务端可用的工具为 "+strings.Join(names, ", ") {
+			t.Fatalf("inconsistent discovery diagnostics %v", names)
+		}
+		for name := range got {
+			if !slices.Contains(names, name) {
+				t.Fatalf("missing diagnostic for %s", name)
+			}
+		}
 		if info["scope"] != cred.Scope {
 			t.Fatalf("wrong library scope: %v", info["scope"])
 		}
@@ -119,10 +133,24 @@ func TestMCPEditConsentAndIsolation(t *testing.T) {
 	if err := json.Unmarshal(data, &grants); err != nil {
 		t.Fatal(err)
 	}
+	if len(grants.Items) != 2 {
+		t.Fatal("expected both connections")
+	}
 	for _, g := range grants.Items {
+		if !slices.Equal(g.Tools, mcpToolNames(g.Scope)) {
+			t.Fatalf("wrong settings tools %v", g.Tools)
+		}
 		if g.Scope == mcpEditScope {
 			status, data = c.request(t, "DELETE", "/api/mcp/connections/"+g.ID, nil)
 			assertStatus(t, status, 200, data)
+		}
+	}
+	status, data = c.request(t, "GET", "/api/mcp/connections", nil)
+	assertStatus(t, status, 200, data)
+	after := decodeTestJSON[struct{ Items []MCPGrant }](t, data)
+	for _, g := range after.Items {
+		if g.RevokedAt != "" && len(g.Tools) != 0 {
+			t.Fatal("revoked grant advertised tools")
 		}
 	}
 	status, data, _ = testMCPRequest(t, env, next.AccessToken, "tools/call", map[string]any{"name": "update_record", "arguments": args})

@@ -44,7 +44,7 @@ onMounted(async () => {
 <template>
   <section class="panel mcp-settings" :aria-busy="loading">
     <h2>MCP 接入</h2>
-    <p class="muted">让 AI 按需搜索和阅读团队创意库。连接时使用本站账号登录，授权后即可读取灵感、公司、商品、道具、其他物品、配方及关联关系。</p>
+    <p class="muted">连接后，AI 可以搜索和阅读团队创意库。选择“允许读取和编辑”后，还可以修改已有记录、追加图片。不能删除记录或图片。</p>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <p v-if="loading" class="muted">正在加载接入信息…</p>
     <template v-else-if="serverURL">
@@ -61,12 +61,18 @@ onMounted(async () => {
         <pre class="mcp-config">{{ config }}</pre>
         <button class="secondary small" @click="copy(config)">复制 Codex 配置</button>
       </details>
-      <p class="muted mcp-scope">已有连接不会自动获得编辑权。请在 ChatGPT 或 Codex 重新连接，并选择“允许读取和编辑”。其他客户端需同时申请 creative-library:read 和 creative-library:write，或省略权限列表。编辑连接可修改已有记录和追加图片，不能删除记录或图片。无法读取附件原图、账号资料、回收站、系统配置和备份。</p>
+      <p class="muted mcp-scope">只读连接需要重新授权才能编辑。其他客户端需同时申请 creative-library:read 和 creative-library:write，或省略权限列表。所有连接都无法读取附件原图、账号资料、回收站、系统配置和备份。</p>
+      <details>
+        <summary>已允许编辑，为什么客户端仍然只能查询？</summary>
+        <p>先调用 <code>get_library_info</code>，将返回的 <code>fields.scope</code> 和下方的服务端工具列表对照。若已包含 <code>update_record</code> 和 <code>upload_image</code>，请刷新客户端的工具列表，等待同步后再试。无需重复授权。</p>
+        <p>如果只列出四个查询工具，请检查客户端选用的连接。需要为只读连接重新授权时，选择“允许读取和编辑”。</p>
+      </details>
       <h3>已授权连接</h3>
       <p class="muted">授权最长有效 30 天，期间客户端自动刷新访问凭据。撤销后，该连接立即失去访问权限。</p>
       <div v-for="item in connections" :key="item.id" class="device-row mcp-connection">
         <div>
           <strong>{{ item.client_name }} · {{ connectionStatus(item) }} · {{ item.scope.split(' ').includes('creative-library:write') ? '读取和编辑' : '只读' }}</strong>
+          <small v-if="connectionStatus(item) === '有效' && item.tools?.length">服务端可用 {{ item.tools.length }} 个工具 · {{ item.tools.join('、') }}</small>
           <small>授权 {{ formatDate(item.created_at) }} · 到期 {{ formatDate(item.expires_at) }}<span v-if="item.last_used_at"> · 最近使用 {{ formatDate(item.last_used_at) }}</span></small>
         </div>
         <button v-if="connectionStatus(item) === '有效'" class="secondary small" :disabled="!!revoking" @click="revoke(item)">{{ revoking === item.id ? '正在撤销…' : '撤销授权' }}</button>
