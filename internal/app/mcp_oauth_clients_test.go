@@ -29,11 +29,15 @@ func chatGPTClientFixture(t *testing.T) ([]byte, oauthClientMetadata) {
 
 func TestMCPChatGPTAuthorization(t *testing.T) {
 	for _, registration := range []string{"pre_registered", "cimd"} {
-		t.Run(registration, func(t *testing.T) { testChatGPTAuthorization(t, registration) })
+		t.Run(registration, func(t *testing.T) { testChatGPTAuthorization(t, registration, false) })
 	}
 }
 
-func testChatGPTAuthorization(t *testing.T, registration string) {
+func TestMCPEditChatGPTLegacyReadRequest(t *testing.T) {
+	testChatGPTAuthorization(t, "pre_registered", true)
+}
+
+func testChatGPTAuthorization(t *testing.T, registration string, edit bool) {
 	t.Helper()
 	raw, metadata := chatGPTClientFixture(t)
 	env := newTestEnvironment(t, nil)
@@ -82,7 +86,20 @@ func testChatGPTAuthorization(t *testing.T, registration string) {
 	if details["client_name"] != "ChatGPT" || details["redirect_uri"] != metadata.RedirectURIs[0] || details["scope"] != mcpReadScope {
 		t.Fatal("consent must identify ChatGPT and the read-only scope")
 	}
-	status, data = owner.request(t, "POST", consentPath, map[string]bool{"allow": true})
+	available := mcpReadScope
+	if registration == "pre_registered" {
+		available = mcpEditScope
+	}
+	if details["available_scope"] != available {
+		t.Fatalf("wrong consent options: %v", details)
+	}
+	choice := map[string]bool{"allow": true}
+	granted := mcpReadScope
+	if edit {
+		choice["edit"] = true
+		granted = mcpEditScope
+	}
+	status, data = owner.request(t, "POST", consentPath, choice)
 	assertStatus(t, status, 200, data)
 	decision := decodeTestJSON[map[string]string](t, data)
 	callback, err := url.Parse(decision["redirect_uri"])
@@ -98,15 +115,31 @@ func testChatGPTAuthorization(t *testing.T, registration string) {
 		"code": {callback.Query().Get("code")}, "redirect_uri": {metadata.RedirectURIs[0]}, "code_verifier": {verifier}, "resource": {env.app.mcpResource()}})
 	assertStatus(t, status, 200, data)
 	credentials := decodeTestJSON[testMCPCredentials](t, data)
-	if credentials.AccessToken == "" || credentials.RefreshToken == "" || credentials.Scope != mcpReadScope {
-		t.Fatal("ChatGPT must receive only read-scoped access and refresh credentials")
+	if credentials.AccessToken == "" || credentials.RefreshToken == "" || credentials.Scope != granted {
+		t.Fatal("ChatGPT credentials must match the explicit consent choice")
 	}
 	testMCPData[map[string]any](t, testMCPCall(t, env, credentials.AccessToken, "get_library_info", map[string]any{}))
 	status, data = testMCPTokenForm(t, env, url.Values{"grant_type": {"refresh_token"}, "client_id": {metadata.ClientID}, "refresh_token": {credentials.RefreshToken}, "resource": {env.app.mcpResource()}})
 	assertStatus(t, status, 200, data)
 	refreshed := decodeTestJSON[testMCPCredentials](t, data)
-	if refreshed.AccessToken == "" || refreshed.RefreshToken == credentials.RefreshToken || refreshed.Scope != mcpReadScope {
-		t.Fatal("CIMD refresh must rotate credentials and preserve the read-only scope")
+	if refreshed.AccessToken == "" || refreshed.RefreshToken == credentials.RefreshToken || refreshed.Scope != granted {
+		t.Fatal("Refresh must rotate credentials and preserve the granted scope")
+	}
+	status, data, _ = testMCPRequest(t, env, refreshed.AccessToken, "tools/list", map[string]any{})
+	assertStatus(t, status, 200, data)
+	for _, name := range []string{"update_record", "upload_image"} {
+		if strings.Contains(string(data), name) != edit {
+			t.Errorf("unexpected availability of %s after refresh", name)
+		}
+	}
+	if edit {
+		product := catalogItem(t, owner, "products", "原名", nil)
+		result := testMCPCall(t, env, refreshed.AccessToken, "update_record", map[string]any{
+			"id": "product:" + product.ID, "version": product.Version, "changes": map[string]string{"chinese_name": "改名成功"},
+		})
+		if got := testMCPData[map[string]any](t, result)["title"]; got != "改名成功" {
+			t.Fatalf("wrong title %v", got)
+		}
 	}
 	status, data = owner.request(t, "GET", "/api/mcp/connections", nil)
 	assertStatus(t, status, 200, data)
@@ -131,6 +164,11 @@ func TestMCPCodexPreRegisteredAuthorizationWithoutMetadataNetwork(t *testing.T) 
 		return nil, errors.New("metadata network unavailable")
 	})}
 	pending, verifier := beginTestMCPAuthorization(t, env, clientID)
+	getStatus, details := owner.request(t, "GET", "/api/mcp/oauth/requests/"+pending, nil)
+	assertStatus(t, getStatus, 200, details)
+	if decodeTestJSON[map[string]string](t, details)["available_scope"] != mcpEditScope {
+		t.Fatal("Codex must offer the edit option")
+	}
 	code := finishTestMCPAuthorization(t, owner, pending, true)
 	status, data := testMCPTokenForm(t, env, url.Values{"grant_type": {"authorization_code"}, "client_id": {clientID}, "code": {code},
 		"redirect_uri": {"http://127.0.0.1:8888/callback"}, "code_verifier": {verifier}, "resource": {env.app.mcpResource()}})

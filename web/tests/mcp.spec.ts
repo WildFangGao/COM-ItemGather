@@ -31,6 +31,7 @@ test('MCP 登录授权、读取工具与设置中撤销连接', async ({ page, b
   await page.goto(url)
   await logInForConsent(page)
   await expect(page.getByText('当前仅允许读取', { exact: false })).toBeVisible()
+  await expect(page.getByRole('button', { name: '允许读取和编辑', exact: true })).toHaveCount(0)
   await page.screenshot({ path: '/tmp/com-mcp-consent-desktop.png', fullPage: true })
   await page.getByRole('button', { name: '允许只读访问' }).click()
   await expect(page).toHaveURL(/127\.0\.0\.1:17777\/callback\?/)
@@ -89,7 +90,8 @@ test('ChatGPT Web 固定客户端完成登录、初始化、工具发现和只�
   await page.route(`${redirectURI}**`, route => route.fulfill({ contentType: 'text/html', body: '<h1>ChatGPT 已收到授权结果</h1>' }))
   await page.goto(`/api/mcp/oauth/authorize?${params}`)
   await logInForConsent(page, 'ChatGPT')
-  await expect(page.getByText('当前仅允许读取', { exact: false })).toBeVisible()
+  await expect(page.getByRole('button', { name: '允许读取和编辑', exact: true })).toBeVisible()
+  await expect(page.getByText('发起的是只读请求', { exact: false })).toBeVisible()
   await page.getByRole('button', { name: '允许只读访问', exact: true }).click()
   await expect(page).toHaveURL(url => url.origin + url.pathname === redirectURI)
   const callback = new URL(page.url())
@@ -139,15 +141,12 @@ test('ChatGPT Web 固定客户端完成登录、初始化、工具发现和只�
   expect(JSON.parse(document.content[0].text)).toEqual(document.structuredContent)
 })
 
-test('编辑权限默认关闭，明确勾选后发现两个写工具', async ({ page, baseURL }) => {
+test('明确选择读取和编辑后发现两个写工具', async ({ page, baseURL }) => {
   const scope = 'creative-library:read creative-library:write'
   const { url, clientID, verifier } = await authorizationURL(page, baseURL!, scope)
   await page.goto(url)
   await logInForConsent(page)
-  const edit = page.getByRole('checkbox', { name: /同时允许编辑和上传图片/ })
-  await expect(edit).not.toBeChecked()
   await expect(page.getByRole('button', { name: '允许只读访问' })).toBeVisible()
-  await edit.check()
   await page.getByRole('button', { name: '允许读取和编辑' }).click()
   await page.waitForURL(/17777\/callback/)
   const code = new URL(page.url()).searchParams.get('code')!

@@ -20,6 +20,8 @@ import (
 )
 
 type oauthClientMetadata struct {
+	// Set only from the server registry, never from DCR or remote metadata.
+	preRegistered                     bool
 	ClientID                          string   `json:"client_id,omitempty"`
 	ClientName                        string   `json:"client_name"`
 	RedirectURIs                      []string `json:"redirect_uris"`
@@ -113,6 +115,7 @@ func (a *App) oauthClient(ctx context.Context, id string) (oauthClientMetadata, 
 			return item, err
 		}
 		item.ClientID = id
+		item.preRegistered = registrationType == "pre_registered"
 		at, _ := time.Parse(time.RFC3339Nano, metadataAt)
 		// A pre-registered client can have an HTTPS ID too. Its local policy
 		// must not expire into a remote CIMD fetch during authorization.

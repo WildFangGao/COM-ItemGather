@@ -54,14 +54,14 @@ onMounted(async () => {
         <div><button class="secondary" @click="copy(serverURL)">复制 MCP 地址</button></div>
       </div>
       <h3>ChatGPT 网页端</h3>
-      <p>在插件中添加自定义 MCP 服务器，填入上面的地址，认证选择 OAuth，再完成本站登录。需要修改时在授权页勾选“同时允许编辑和上传图片”。</p>
+      <p>在插件中添加自定义 MCP 服务器，填入上面的地址，认证选择 OAuth，再完成本站登录。需要修改时在授权页点击“允许读取和编辑”。</p>
       <details>
         <summary>本地客户端配置</summary>
         <p class="muted">支持 Streamable HTTP 与 OAuth 的客户端可使用同一地址。Codex 可在 MCP 设置中添加服务器，或将下面的配置加入配置文件后登录授权。</p>
         <pre class="mcp-config">{{ config }}</pre>
         <button class="secondary small" @click="copy(config)">复制 Codex 配置</button>
       </details>
-      <p class="muted mcp-scope">默认只读。已有连接不会自动获得编辑权。需要编辑时请重新授权，客户端需同时申请 creative-library:read 和 creative-library:write，或省略权限列表。编辑连接可修改已有记录和追加图片，不能删除记录或图片。无法读取附件原图、账号资料、回收站、系统配置和备份。</p>
+      <p class="muted mcp-scope">已有连接不会自动获得编辑权。请在 ChatGPT 或 Codex 重新连接，并选择“允许读取和编辑”。其他客户端需同时申请 creative-library:read 和 creative-library:write，或省略权限列表。编辑连接可修改已有记录和追加图片，不能删除记录或图片。无法读取附件原图、账号资料、回收站、系统配置和备份。</p>
       <h3>已授权连接</h3>
       <p class="muted">授权最长有效 30 天，期间客户端自动刷新访问凭据。撤销后，该连接立即失去访问权限。</p>
       <div v-for="item in connections" :key="item.id" class="device-row mcp-connection">

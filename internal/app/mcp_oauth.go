@@ -113,13 +113,26 @@ func (a *App) pendingMCPAuthorization(r *http.Request) (*server.AuthorizeRequest
 	return a.validateMCPAuthorization(request)
 }
 
+// Some existing ChatGPT connections keep sending the legacy read scope on
+// reconnect. Offer the owner an explicit choice for the locally registered
+// clients only. Neither discovery nor this choice changes an existing grant.
+func consentScope(request *server.AuthorizeRequest, client oauthClientMetadata) string {
+	if client.preRegistered {
+		switch client.ClientID {
+		case "https://chatgpt.com/oauth/client.json", "https://chatgpt.com/oauth/codex/client.json":
+			return mcpEditScope
+		}
+	}
+	return request.Scope
+}
+
 func (a *App) showMCPAuthorization(w http.ResponseWriter, r *http.Request) {
 	request, client, err := a.pendingMCPAuthorization(r)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]string{"client_name": client.ClientName, "client_id": request.ClientID, "redirect_uri": request.RedirectURI, "scope": request.Scope})
+	writeJSON(w, 200, map[string]string{"client_name": client.ClientName, "client_id": request.ClientID, "redirect_uri": request.RedirectURI, "scope": request.Scope, "available_scope": consentScope(request, client)})
 }
 
 func (a *App) decideMCPAuthorization(w http.ResponseWriter, r *http.Request) {
@@ -166,11 +179,13 @@ func (a *App) decideMCPAuthorization(w http.ResponseWriter, r *http.Request) {
 	if !*input.Allow {
 		data["error"] = "access_denied"
 	} else {
-		if input.Edit && request.Scope != mcpEditScope {
-			writeError(w, fail(422, "invalid_scope", "此客户端只申请了读取权限"))
-			return
-		}
-		if !input.Edit {
+		if input.Edit {
+			if consentScope(request, client) != mcpEditScope {
+				writeError(w, fail(422, "invalid_scope", "此客户端只申请了读取权限"))
+				return
+			}
+			request.Scope = mcpEditScope
+		} else {
 			request.Scope = mcpReadScope
 		}
 		request.UserID = security.ID()

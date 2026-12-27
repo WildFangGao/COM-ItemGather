@@ -165,7 +165,7 @@ Issue 和评论显示的 GitHub 作者是机器人，不能使用 README 的作�
 
 ## AI MCP 接入
 
-在“设置 → MCP 接入”复制服务器地址。ChatGPT 网页端添加自定义 MCP 服务器时选择 **OAuth**；本地客户端选择 **Streamable HTTP + OAuth**。两端共用 `https://你的域名/api/mcp`，首次连接会跳转本站登录，授权页默认只读。需要编辑时勾选**同时允许编辑和上传图片**，点击**允许读取和编辑**。旧连接保持只读。要获得新增工具，重新进行 OAuth 授权并刷新客户端工具列表。
+在“设置 → MCP 接入”复制服务器地址。ChatGPT 网页端添加自定义 MCP 服务器时选择 **OAuth**；本地客户端选择 **Streamable HTTP + OAuth**。两端共用 `https://你的域名/api/mcp`，首次连接会跳转本站登录，授权页提供**允许只读访问**和**允许读取和编辑**两种选择。只有明确选择后者才会获得编辑和上传图片的权限。旧连接保持只读。要获得新增工具，重新进行 OAuth 授权并刷新客户端工具列表。
 
 Codex 配置示例（将地址替换为本站地址）：
 
@@ -208,7 +208,7 @@ MCP 只返回当前团队共享、未删除记录的业务字段。附件仅提�
 
 ### 授权与部署
 
-- 只读范围为 `creative-library:read`。客户端需要编辑时同时申请 `creative-library:read creative-library:write` 或省略范围，由用户主动勾选。只申请读取权限的客户端不能获得写权限。刷新凭据不会提升权限。OAuth 复用网站账号与明确授权页，支持 CIMD 公共客户端，兼容 DCR；仅允许授权码 + S256 PKCE，回调地址精确匹配，字面量回环 IP 回调允许动态端口。
+- 只读范围为 `creative-library:read`。本站预注册的 ChatGPT 和 Codex 即使沿用旧的只读请求，用户也可以在授权页为本次连接明确选择读写。授权页区分客户端申请的 `scope` 和用户可选的 `available_scope`，提交时服务端重新检查。其他客户端需要编辑时应同时申请 `creative-library:read creative-library:write` 或省略范围，只申请读取时不能获得写权限。刷新凭据不会提升权限。OAuth 复用网站账号与明确授权页，支持 CIMD 公共客户端，兼容 DCR；仅允许授权码 + S256 PKCE，回调地址精确匹配，字面量回环 IP 回调允许动态端口。
 - ChatGPT Web 和 Codex 的稳定公开客户端已按 OpenAI 支持的预注册方式配置：分别为 `https://chatgpt.com/oauth/client.json` 与 `https://chatgpt.com/oauth/codex/client.json`。只接受已登记的准确回调，授权与令牌交换无需服务器访问 ChatGPT 下载资料，适用于出站连接超时或受限的部署。其余客户端仍按 CIMD/DCR 验证；未预注册的资料 URL 无法获取时会拒绝授权。参见 [OpenAI OAuth 接入文档](https://developers.openai.com/plugins/build/auth)。
 - 访问令牌有效 15 分钟；刷新令牌轮换，授权最长有效 30 天。轮换前的访问令牌保留原有效期；旧刷新令牌被重复使用会撤销整组授权。用户可在设置中随时撤销，每次调用也会校验账号启用状态和授权有效期。
 - 数据库仅保存凭据哈希。授权码交换和刷新在事务内完成，一次性授权请求受网页 Session 与 CSRF 保护。CIMD 获取只允许 HTTPS 公网地址，并限制响应大小、超时和重定向。
